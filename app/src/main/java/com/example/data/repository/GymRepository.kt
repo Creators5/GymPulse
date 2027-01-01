@@ -731,27 +731,36 @@ class GymRepository(
         }
     }
 
-    suspend fun toggleRealMemberCheckInOut(memberUid: String): Result<Boolean> {
+    suspend fun toggleRealMemberCheckInOut(
+        memberUid: String,
+        isOwnerOverride: Boolean = false
+    ): Result<Boolean> {
         val memberRef = firestore.collection(COLLECTION_MEMBERS).document(memberUid)
         val configRef = firestore.collection(COLLECTION_GYM_CONFIG).document(DOC_GYM_CONFIG_MAIN)
         return try {
+            if (isOwnerOverride) {
+                ensureOwnerGymConfigInitialized()
+            }
             val today = currentEpochDay()
             val memberSnap = memberRef.get().await()
             if (!memberSnap.exists()) {
                 return Result.failure(IllegalStateException("Member profile does not exist yet."))
             }
-            val hasAccess = memberSnap.getBoolean("hasMembershipAccess") == true
-            val planType = memberSnap.getString("planType") ?: "NONE"
-            val expiryDay = memberSnap.getLong("expiryEpochDay") ?: -1L
-            if (!hasAccess || planType == "NONE" || expiryDay < today) {
-                return Result.failure(
-                    IllegalStateException("Active owner-granted membership required for QR floor check-in.")
-                )
-            }
 
             val currentlyCheckedInToday = memberSnap.getBoolean("checkedInFloor") == true &&
                 (memberSnap.getLong("lastCheckInEpochDay") ?: 0L) == today
             val checkingInNow = !currentlyCheckedInToday
+
+            if (checkingInNow && !isOwnerOverride) {
+                val hasAccess = memberSnap.getBoolean("hasMembershipAccess") == true
+                val planType = memberSnap.getString("planType") ?: "NONE"
+                val expiryDay = memberSnap.getLong("expiryEpochDay") ?: -1L
+                if (!hasAccess || planType == "NONE" || expiryDay < today) {
+                    return Result.failure(
+                        IllegalStateException("Active owner-granted membership required for QR floor check-in.")
+                    )
+                }
+            }
 
             val previousMemberDay = memberSnap.getLong("lastCheckInEpochDay") ?: 0L
             val previousMemberCountToday = if (previousMemberDay == today) {
@@ -817,6 +826,144 @@ class GymRepository(
             handleFirestoreError(e, OperationType.UPDATE, "$COLLECTION_MEMBERS/$memberUid")
             Result.failure(e)
         }
+    }
+
+    suspend fun checkOutMemberDirect(
+        memberUid: String,
+        isOwnerOverride: Boolean = false
+    ): Result<Boolean> {
+        val memberRef = firestore.collection(COLLECTION_MEMBERS).document(memberUid)
+        val configRef = firestore.collection(COLLECTION_GYM_CONFIG).document(DOC_GYM_CONFIG_MAIN)
+        return try {
+            val today = currentEpochDay()
+            val memberSnap = memberRef.get().await()
+            if (!memberSnap.exists()) {
+                return Result.failure(IllegalStateException("Member profile not found."))
+            }
+            val wasCheckedIn = memberSnap.getBoolean("checkedInFloor") == true
+            val wasCheckedInToday = wasCheckedIn &&
+                (memberSnap.getLong("lastCheckInEpochDay") ?: 0L) == today
+
+            if (!wasCheckedIn) {
+                return Result.success(false)
+            }
+
+            if (!isOwnerOverride) {
+                val hasAccess = memberSnap.getBoolean("hasMembershipAccess") == true
+                val planType = memberSnap.getString("planType") ?: "NONE"
+                if (!hasAccess || planType == "NONE") {
+                    return Result.failure(
+                        IllegalStateException("Only the Gym Owner or an active member can update check-out status.")
+                    )
+                }
+            }
+
+            val batch = firestore.batch()
+            batch.update(
+                memberRef,
+                mapOf(
+                    "checkedInFloor" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (wasCheckedInToday) {
+                val cfgSnap = configRef.get().await()
+                if (cfgSnap.exists()) {
+                    val cfgDay = cfgSnap.getLong("activityEpochDay") ?: 0L
+                    val baseOcc = if (cfgDay == today) cfgSnap.getLong("activeOccupancy") ?: 0L else 0L
+                    val baseScans = if (cfgDay == today) cfgSnap.getLong("todayCheckIns") ?: 0L else 0L
+                    batch.update(
+                        configRef,
+                        mapOf(
+                            "activeOccupancy" to (baseOcc - 1L).coerceAtLeast(0L),
+                            "todayCheckIns" to baseScans.coerceIn(0L, 10_000L),
+                            "activityEpochDay" to today,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+            batch.commit().await()
+            Result.success(true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "$COLLECTION_MEMBERS/$memberUid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun checkOutAllMembersOnFloor(): Result<Int> {
+        return try {
+            ensureOwnerGymConfigInitialized()
+            val today = currentEpochDay()
+            val docs = firestore.collection(COLLECTION_MEMBERS).get().await().documents
+            val onFloorDocs = docs.filter { it.getBoolean("checkedInFloor") == true }
+            val checkedOutTodayCount = onFloorDocs.count {
+                (it.getLong("lastCheckInEpochDay") ?: 0L) == today
+            }
+
+            val configRef = firestore.collection(COLLECTION_GYM_CONFIG).document(DOC_GYM_CONFIG_MAIN)
+            val cfgSnap = configRef.get().await()
+            val baseScans = if (cfgSnap.exists() && (cfgSnap.getLong("activityEpochDay") ?: 0L) == today) {
+                cfgSnap.getLong("todayCheckIns") ?: 0L
+            } else {
+                0L
+            }
+
+            onFloorDocs.chunked(350).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { doc ->
+                    batch.update(
+                        doc.reference,
+                        mapOf(
+                            "checkedInFloor" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+
+            if (cfgSnap.exists()) {
+                configRef.update(
+                    mapOf(
+                        "activeOccupancy" to 0L,
+                        "todayCheckIns" to baseScans.coerceIn(0L, 10_000L),
+                        "activityEpochDay" to today,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            Result.success(checkedOutTodayCount.coerceAtLeast(onFloorDocs.size))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, COLLECTION_MEMBERS)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun quickAssignMemberPlan(memberUid: String, planType: String): Result<Unit> {
+        val durationDays = when (planType) {
+            "6M" -> 180L
+            "3M" -> 90L
+            else -> 30L
+        }
+        val normalizedPlan = when (planType) {
+            "6M", "3M" -> planType
+            else -> "1M"
+        }
+        val today = currentEpochDay()
+        return updateMemberMembership(
+            memberUid = memberUid,
+            planType = normalizedPlan,
+            customRateInr = null,
+            startEpochDay = today,
+            expiryEpochDay = today + durationDays,
+            hasMembershipAccess = true
+        )
     }
 
     suspend fun upsertExercise(

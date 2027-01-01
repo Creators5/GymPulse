@@ -132,22 +132,16 @@ fun GymPulseTopBar(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(NeonLime, Color(0xFF9BFF00))
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        shape = RoundedCornerShape(11.dp),
+                        border = BorderStroke(1.dp, NeonLime.copy(alpha = 0.55f)),
+                        modifier = Modifier.size(40.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = "GymPulse brand mark",
-                            tint = OnNeonLime,
-                            modifier = Modifier.size(20.dp)
+                        androidx.compose.foundation.Image(
+                            painter = painterResource(com.example.R.drawable.ic_launcher_art),
+                            contentDescription = "GymPulse brand logo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(40.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))

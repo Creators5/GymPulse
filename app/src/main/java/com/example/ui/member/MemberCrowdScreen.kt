@@ -5,6 +5,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,23 +31,35 @@ import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CardMembership
 import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -53,10 +67,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.data.model.CrowdLevel
 import com.example.data.model.GymMemberUi
@@ -67,6 +86,7 @@ import com.example.ui.components.MembershipStatusBadge
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.NeonLime
 import com.example.ui.theme.NeonLimeContainer
+import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.OnNeonLime
 import com.example.ui.theme.SlateBorder
 import com.example.ui.theme.SlateCard
@@ -77,30 +97,52 @@ import com.example.ui.theme.StatusCrimson
 import com.example.ui.theme.StatusCrimsonBg
 import com.example.ui.theme.StatusEmerald
 import com.example.ui.theme.StatusEmeraldBg
+import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.util.QrPosterHelper
+import com.example.util.QrScannerHelper
 
 @Composable
 fun MemberCrowdScreen(
     uiState: GymPulseUiState,
     canSwitchMembers: Boolean,
-    onToggleFloorCheckIn: () -> Unit,
+    onScanFloorQr: (String) -> Unit,
+    onCheckOutDirect: () -> Unit,
     onSelectActiveMember: (String) -> Unit,
     onEnrollOwnerSelf: () -> Unit,
     onNavigateToPlan: () -> Unit,
     onNavigateToAiCoach: (String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val gymStatus = uiState.gymStatus
     val activeMember = uiState.activeMember
     val activeOccupancy = gymStatus?.activeOccupancy ?: 0
     val maxCapacity = gymStatus?.maxCapacity ?: 35
     val todayCheckIns = gymStatus?.todayCheckIns ?: 0
     val crowdLevel = gymStatus?.crowdLevel ?: CrowdLevel.LOW
+    val expectedGymQr = gymStatus?.qrPayload ?: "GYMPULSE://CHECKIN/IRONFORGE-BLR-01"
     val isOnFloorToday = activeMember?.isCheckedInForDay(uiState.todayEpochDay) == true
 
     val completedSets = uiState.activeMemberExercises.sumOf { it.completedSets }
     val totalSets = uiState.activeMemberExercises.sumOf { it.sets }
+
+    var showMyPassQrDialog by rememberSaveable { mutableStateOf(false) }
+    var showManualGymQrDialog by rememberSaveable { mutableStateOf(false) }
+    var scannerFallbackNotice by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val launchFloorQrScanner = {
+        QrScannerHelper.launchQrScanner(
+            context = context,
+            onScanned = { raw -> onScanFloorQr(raw) },
+            onCanceled = { /* user backed out of scanner */ },
+            onUnavailableOrError = { reason ->
+                scannerFallbackNotice = reason
+                showManualGymQrDialog = true
+            }
+        )
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -142,7 +184,8 @@ fun MemberCrowdScreen(
                 item(key = "member_held_membership") {
                     MemberMembershipCard(
                         member = activeMember,
-                        isOnFloorToday = isOnFloorToday
+                        isOnFloorToday = isOnFloorToday,
+                        onOpenMyPassQr = { showMyPassQrDialog = true }
                     )
                 }
             } else if (canSwitchMembers) {
@@ -171,7 +214,9 @@ fun MemberCrowdScreen(
                                 onClick = onEnrollOwnerSelf,
                                 border = BorderStroke(1.dp, NeonLime),
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.heightIn(min = 48.dp)
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("enroll_owner_self_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PersonAdd,
@@ -240,7 +285,12 @@ fun MemberCrowdScreen(
                     crowdLevel = crowdLevel,
                     canCheckIn = activeMember?.isAccessActive == true,
                     isOnFloorToday = isOnFloorToday,
-                    onToggleFloorCheckIn = onToggleFloorCheckIn
+                    onScanFloorQr = launchFloorQrScanner,
+                    onCheckOutDirect = onCheckOutDirect,
+                    onOpenManualCodeEntry = {
+                        scannerFallbackNotice = null
+                        showManualGymQrDialog = true
+                    }
                 )
             }
 
@@ -411,12 +461,34 @@ fun MemberCrowdScreen(
             item { Spacer(modifier = Modifier.height(8.dp)) }
         }
     }
+
+    if (showMyPassQrDialog && activeMember != null) {
+        MemberQrPassDialog(
+            member = activeMember,
+            gymName = gymStatus?.gymName ?: "IronForge Fitness Club",
+            isOnFloorToday = isOnFloorToday,
+            onDismiss = { showMyPassQrDialog = false }
+        )
+    }
+
+    if (showManualGymQrDialog) {
+        ManualGymQrCodeDialog(
+            expectedPayloadHint = expectedGymQr,
+            scannerNotice = scannerFallbackNotice,
+            onDismiss = { showManualGymQrDialog = false },
+            onSubmit = { enteredCode ->
+                showManualGymQrDialog = false
+                onScanFloorQr(enteredCode)
+            }
+        )
+    }
 }
 
 @Composable
 private fun MemberMembershipCard(
     member: GymMemberUi,
-    isOnFloorToday: Boolean
+    isOnFloorToday: Boolean,
+    onOpenMyPassQr: () -> Unit
 ) {
     val (accentColor, bgColor, accessHeadline, accessSubtext) = when (member.status) {
         MembershipStatus.ACTIVE -> listOf(
@@ -555,11 +627,43 @@ private fun MemberMembershipCard(
                 }
             }
 
-            Text(
-                text = "${accessHeadline} — ${accessSubtext as String} • Visible only to you & the Gym Owner.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${accessHeadline} — ${accessSubtext as String}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                )
+                OutlinedButton(
+                    onClick = onOpenMyPassQr,
+                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("member_show_pass_qr_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCode2,
+                        contentDescription = "Show My Pass QR",
+                        tint = ElectricCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "My Pass QR",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ElectricCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
     }
 }
@@ -572,7 +676,9 @@ private fun LiveCrowdMeterCard(
     crowdLevel: CrowdLevel,
     canCheckIn: Boolean,
     isOnFloorToday: Boolean,
-    onToggleFloorCheckIn: () -> Unit
+    onScanFloorQr: () -> Unit,
+    onCheckOutDirect: () -> Unit,
+    onOpenManualCodeEntry: () -> Unit
 ) {
     val targetFraction = (activeOccupancy.toFloat() / maxCapacity.coerceAtLeast(1)).coerceIn(0f, 1f)
     val animatedFraction by animateFloatAsState(
@@ -596,7 +702,7 @@ private fun LiveCrowdMeterCard(
         Column(
             modifier = Modifier.padding(18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -610,7 +716,7 @@ private fun LiveCrowdMeterCard(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Synced from real floor check-ins",
+                        text = "Synced from real floor check-ins & exits",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -632,11 +738,11 @@ private fun LiveCrowdMeterCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(175.dp),
+                    .height(170.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(
-                    modifier = Modifier.size(220.dp)
+                    modifier = Modifier.size(216.dp)
                 ) {
                     val strokeWidth = 22.dp.toPx()
                     val diameter = size.minDimension - strokeWidth
@@ -647,7 +753,7 @@ private fun LiveCrowdMeterCard(
                     val arcSize = Size(diameter, diameter)
 
                     drawArc(
-                        color = Color(0xFF1F2733),
+                        color = SlateElevated,
                         startAngle = 160f,
                         sweepAngle = 220f,
                         useCenter = false,
@@ -688,24 +794,64 @@ private fun LiveCrowdMeterCard(
             }
 
             if (isOnFloorToday) {
-                OutlinedButton(
-                    onClick = onToggleFloorCheckIn,
-                    border = BorderStroke(1.5.dp, ElectricCyan),
+                Surface(
+                    color = StatusEmeraldBg,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, StatusEmerald.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "● On Floor Today — scan exit poster or tap Check Out when leaving",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = StatusEmerald,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+
+                Button(
+                    onClick = onScanFloorQr,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ElectricCyan,
+                        contentColor = OnNeonLime
+                    ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
-                        .testTag("qr_checkout_button")
+                        .testTag("qr_scan_exit_button")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
-                        contentDescription = "Check Out from Gym Floor",
-                        tint = ElectricCyan,
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = "Scan Exit QR",
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Check Out from Floor",
+                        text = "Scan Exit QR",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onCheckOutDirect,
+                    border = BorderStroke(1.25.dp, ElectricCyan.copy(alpha = 0.8f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("qr_checkout_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                        contentDescription = "Check Out Now",
+                        tint = ElectricCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Check Out Now (Went Home)",
                         style = MaterialTheme.typography.labelLarge,
                         color = ElectricCyan,
                         fontWeight = FontWeight.Bold
@@ -713,7 +859,7 @@ private fun LiveCrowdMeterCard(
                 }
             } else {
                 Button(
-                    onClick = onToggleFloorCheckIn,
+                    onClick = onScanFloorQr,
                     enabled = canCheckIn,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NeonLime,
@@ -729,17 +875,262 @@ private fun LiveCrowdMeterCard(
                 ) {
                     Icon(
                         imageVector = if (canCheckIn) Icons.Rounded.QrCodeScanner else Icons.Rounded.Lock,
-                        contentDescription = "QR Floor Check-In",
+                        contentDescription = "Scan Gym QR to Check In",
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (canCheckIn) "QR Floor Check-In" else "Active Owner Plan Required",
+                        text = if (canCheckIn) "Scan Gym QR to Check In" else "Active Owner Plan Required",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
+
+            if (canCheckIn || isOnFloorToday) {
+                TextButton(
+                    onClick = onOpenManualCodeEntry,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("manual_gym_qr_fallback_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Keyboard,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Camera unavailable? Enter Gym Poster Code",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun MemberQrPassDialog(
+    member: GymMemberUi,
+    gymName: String,
+    isOnFloorToday: Boolean,
+    onDismiss: () -> Unit
+) {
+    val payload = remember(member.uid) { QrScannerHelper.buildMemberPassPayload(member.uid) }
+    val qrBitmap = remember(payload) { QrPosterHelper.generateQrBitmap(payload, 540) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = ObsidianBg,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.5.dp, ElectricCyan),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("member_qr_pass_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = NeonLime,
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = "MEMBER QR PASS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = OnNeonLime,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close Member QR Pass",
+                            tint = TextSecondary
+                        )
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = member.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "${member.realMemberCode} • $gymName",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ElectricCyan,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(220.dp)
+                        .background(Color.White, RoundedCornerShape(18.dp))
+                        .padding(14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = qrBitmap.asImageBitmap(),
+                        contentDescription = "Personal GymPulse Member QR Pass",
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MembershipStatusBadge(
+                        status = member.status,
+                        daysRemaining = member.daysRemaining
+                    )
+                    Surface(
+                        color = if (isOnFloorToday) StatusEmeraldBg else SlateElevated,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isOnFloorToday) StatusEmerald.copy(alpha = 0.6f) else SlateBorder
+                        )
+                    ) {
+                        Text(
+                            text = if (isOnFloorToday) "● On Floor" else "Off Floor",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isOnFloorToday) StatusEmerald else TextSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = if (member.hasAssignedPlan) {
+                        "${member.planType} Plan • ${member.clampedDaysRemaining}d left (Exp: ${member.formattedExpiry})"
+                    } else {
+                        "No active plan yet — show at reception to assign 1M / 3M / 6M"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextPrimary,
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = "Show this pass at the front desk for check-in, check-out, or instant renewal.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManualGymQrCodeDialog(
+    expectedPayloadHint: String,
+    scannerNotice: String?,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit
+) {
+    var codeText by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SlateCard,
+        title = {
+            Text(
+                text = "Enter Gym Poster QR Code",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!scannerNotice.isNullOrBlank()) {
+                    Surface(
+                        color = StatusAmberBg,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = "Scanner unavailable ($scannerNotice). Enter the code printed beneath the entrance poster QR.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StatusAmber,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Type the code printed at the bottom of the gym's entrance/exit poster.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+
+                OutlinedTextField(
+                    value = codeText,
+                    onValueChange = { codeText = it },
+                    label = { Text("Poster QR Code") },
+                    placeholder = {
+                        Text(
+                            text = expectedPayloadHint,
+                            color = TextMuted,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = SlateElevated,
+                        unfocusedContainerColor = SlateElevated,
+                        focusedBorderColor = NeonLime,
+                        unfocusedBorderColor = SlateBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("manual_gym_qr_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSubmit(codeText) },
+                enabled = codeText.trim().isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NeonLime,
+                    contentColor = OnNeonLime
+                ),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("submit_manual_gym_qr_button")
+            ) {
+                Text("Verify Code", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Cancel", color = TextSecondary)
+            }
+        }
+    )
 }

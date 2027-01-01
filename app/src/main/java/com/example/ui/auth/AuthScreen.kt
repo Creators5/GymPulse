@@ -129,20 +129,16 @@ fun AuthScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                Brush.linearGradient(listOf(NeonLime, Color(0xFF9BFF00)))
-                            ),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        shape = RoundedCornerShape(13.dp),
+                        border = BorderStroke(1.dp, NeonLime.copy(alpha = 0.6f)),
+                        modifier = Modifier.size(46.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = "GymPulse logo",
-                            tint = OnNeonLime,
-                            modifier = Modifier.size(24.dp)
+                        androidx.compose.foundation.Image(
+                            painter = androidx.compose.ui.res.painterResource(R.drawable.ic_launcher_art),
+                            contentDescription = "GymPulse brand logo",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier.size(46.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))

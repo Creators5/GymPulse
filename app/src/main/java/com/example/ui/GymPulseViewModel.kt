@@ -17,6 +17,7 @@ import com.example.data.model.UserRole
 import com.example.data.model.UserSessionUi
 import com.example.data.model.WorkoutExerciseUi
 import com.example.data.repository.GymRepository
+import com.example.util.QrScannerHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
@@ -84,6 +85,8 @@ data class GymPulseUiState(
     val activeMemberDietPlan: DietPlanUi? = null,
     val aiGenerationState: AiGenerationUiState = AiGenerationUiState.Idle,
     val aiCoachState: AiCoachUiState = AiCoachUiState(),
+    val deskScannedMemberUid: String? = null,
+    val remindedMemberUidsToday: Set<String> = emptySet(),
     val todayEpochDay: Long = 0L,
     val firestoreErrorMessage: String? = null
 )
@@ -104,6 +107,8 @@ class GymPulseViewModel(
     private val coachErrorMessage = MutableStateFlow<String?>(null)
     private val isSubmittingRegistration = MutableStateFlow(false)
     private val registrationError = MutableStateFlow<String?>(null)
+    private val deskScannedMemberUid = MutableStateFlow<String?>(null)
+    private val remindedMemberUidsToday = MutableStateFlow<Set<String>>(emptySet())
     private val firestoreErrorMessage = MutableStateFlow<String?>(null)
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -207,6 +212,14 @@ class GymPulseViewModel(
         Triple(selfState, submitting, err)
     }
 
+    private val deskUiFlow = combine(
+        deskScannedMemberUid,
+        remindedMemberUidsToday,
+        firestoreErrorMessage
+    ) { scannedUid, remindedSet, syncErr ->
+        Triple(scannedUid, remindedSet, syncErr)
+    }
+
     private val ownerSyncDataFlow = combine(
         safeGymStatusFlow,
         safeRatesFlow,
@@ -227,7 +240,7 @@ class GymPulseViewModel(
         aiGenerationState,
         aiCoachStateFlow,
         targetMemberUidFlow,
-        firestoreErrorMessage
+        deskUiFlow
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val bundle = values[0] as List<Any?>
@@ -249,7 +262,11 @@ class GymPulseViewModel(
         val aiGenState = values[7] as AiGenerationUiState
         val coachState = values[8] as AiCoachUiState
         val targetUid = values[9] as String
-        val syncError = values[10] as String?
+        @Suppress("UNCHECKED_CAST")
+        val deskTriple = values[10] as Triple<String?, Set<String>, String?>
+        val scannedUid = deskTriple.first
+        val remindedUids = deskTriple.second
+        val syncError = deskTriple.third
 
         val isOwner = session.canAccessOwner
         val effectiveRole = if (isOwner) storedRole else UserRole.MEMBER
@@ -340,6 +357,8 @@ class GymPulseViewModel(
             activeMemberDietPlan = dietPlan,
             aiGenerationState = aiGenState,
             aiCoachState = coachState,
+            deskScannedMemberUid = if (isOwner) scannedUid else null,
+            remindedMemberUidsToday = if (isOwner) remindedUids else emptySet(),
             todayEpochDay = todayEpoch,
             firestoreErrorMessage = syncError
         )
@@ -512,11 +531,11 @@ class GymPulseViewModel(
     fun toggleQrCheckInOut() {
         val memberUid = uiState.value.activeMember?.uid ?: return
         viewModelScope.launch {
-            repository.toggleRealMemberCheckInOut(memberUid)
+            repository.toggleRealMemberCheckInOut(memberUid, isOwnerOverride = false)
                 .onSuccess { checkedIn ->
                     _toastEvents.tryEmit(
                         if (checkedIn) {
-                            "Checked IN on floor! Live occupancy updated."
+                            "Checked IN on floor! Remember to check out when you leave."
                         } else {
                             "Checked OUT from floor. Live occupancy updated."
                         }
@@ -528,6 +547,137 @@ class GymPulseViewModel(
                     )
                 }
         }
+    }
+
+    fun verifyAndToggleFloorFromQr(rawScannedPayload: String) {
+        val expectedPayload = uiState.value.gymStatus?.qrPayload ?: "GYMPULSE://CHECKIN/IRONFORGE-BLR-01"
+        if (!QrScannerHelper.matchesGymEntranceQr(rawScannedPayload, expectedPayload)) {
+            _toastEvents.tryEmit("Wrong QR code. Scan the IronForge entrance/exit poster.")
+            return
+        }
+        toggleQrCheckInOut()
+    }
+
+    fun checkOutActiveMemberDirect() {
+        val memberUid = uiState.value.activeMember?.uid ?: return
+        viewModelScope.launch {
+            repository.checkOutMemberDirect(memberUid, isOwnerOverride = false)
+                .onSuccess { changed ->
+                    _toastEvents.tryEmit(
+                        if (changed) {
+                            "Checked OUT from floor! Safe trip home."
+                        } else {
+                            "You are already checked out."
+                        }
+                    )
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.message ?: "Could not check out right now.")
+                }
+        }
+    }
+
+    fun openDeskMemberFromQr(rawScannedPayload: String) {
+        if (!session.canAccessOwner) return
+        val members = uiState.value.allMembers
+        val parsedUid = QrScannerHelper.parseMemberPassUid(rawScannedPayload)
+        val trimmed = rawScannedPayload.trim()
+        val matched = when {
+            parsedUid != null -> members.firstOrNull { it.uid.equals(parsedUid, ignoreCase = true) }
+            else -> members.firstOrNull {
+                it.uid.equals(trimmed, ignoreCase = true) ||
+                    it.realMemberCode.equals(trimmed, ignoreCase = true) ||
+                    it.email.equals(trimmed, ignoreCase = true)
+            }
+        }
+        if (matched != null) {
+            deskScannedMemberUid.value = matched.uid
+        } else {
+            _toastEvents.tryEmit("No signed-up member matched that QR pass or ID.")
+        }
+    }
+
+    fun dismissDeskMemberSheet() {
+        deskScannedMemberUid.value = null
+    }
+
+    fun ownerDeskToggleFloor(memberUid: String) {
+        if (!session.canAccessOwner) return
+        val memberName = uiState.value.allMembers.firstOrNull { it.uid == memberUid }?.name ?: "Member"
+        viewModelScope.launch {
+            repository.toggleRealMemberCheckInOut(memberUid, isOwnerOverride = true)
+                .onSuccess { checkedIn ->
+                    _toastEvents.tryEmit(
+                        if (checkedIn) {
+                            "Desk Override: Checked $memberName IN on floor."
+                        } else {
+                            "Desk Override: Checked $memberName OUT from floor."
+                        }
+                    )
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Desk floor update failed.")
+                }
+        }
+    }
+
+    fun ownerQuickAssignPlan(memberUid: String, planType: String) {
+        if (!session.canAccessOwner) return
+        val memberName = uiState.value.allMembers.firstOrNull { it.uid == memberUid }?.name ?: "Member"
+        viewModelScope.launch {
+            repository.quickAssignMemberPlan(memberUid, planType)
+                .onSuccess {
+                    _toastEvents.tryEmit("Activated $planType plan & floor access for $memberName")
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Could not assign $planType plan.")
+                }
+        }
+    }
+
+    fun ownerToggleMemberAccess(memberUid: String) {
+        if (!session.canAccessOwner) return
+        val member = uiState.value.allMembers.firstOrNull { it.uid == memberUid } ?: return
+        val nextAccess = !member.hasMembershipAccess
+        viewModelScope.launch {
+            repository.updateMemberMembership(
+                memberUid = member.uid,
+                planType = if (member.hasAssignedPlan) member.planType else "1M",
+                customRateInr = if (member.hasCustomRate) member.effectiveRateInr else null,
+                startEpochDay = member.startEpochDay,
+                expiryEpochDay = member.expiryEpochDay,
+                hasMembershipAccess = nextAccess
+            ).onSuccess {
+                _toastEvents.tryEmit(
+                    if (nextAccess) "Enabled access for ${member.name}" else "Paused access for ${member.name}"
+                )
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Could not update member access.")
+            }
+        }
+    }
+
+    fun ownerCheckOutAllOnFloor() {
+        if (!session.canAccessOwner) return
+        viewModelScope.launch {
+            repository.checkOutAllMembersOnFloor()
+                .onSuccess { count ->
+                    _toastEvents.tryEmit(
+                        if (count > 0) {
+                            "Checked out $count member(s). Gym floor is now clear (0 active)."
+                        } else {
+                            "Gym floor is already clear (0 active)."
+                        }
+                    )
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Could not clear floor check-ins.")
+                }
+        }
+    }
+
+    fun markMemberReminded(memberUid: String) {
+        remindedMemberUidsToday.value = remindedMemberUidsToday.value + memberUid
     }
 
     fun selectWorkoutDay(dayIndex: Int) {

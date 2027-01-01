@@ -3,8 +3,10 @@ package com.example
 import com.example.data.model.AUTHORIZED_OWNER_EMAIL
 import com.example.data.model.GymMemberUi
 import com.example.data.model.MembershipStatus
+import com.example.util.QrScannerHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -93,5 +95,28 @@ class AuthAndMemberRulesTest {
         assertFalse(unassignedMember.hasAssignedPlan)
         assertFalse(unassignedMember.isAccessActive)
         assertEquals(0L, unassignedMember.clampedDaysRemaining)
+    }
+
+    @Test
+    fun qrScannerHelper_encodesOpaqueUidAndValidatesEntranceQr() {
+        val payload = QrScannerHelper.buildMemberPassPayload("  uid_xyz987  ")
+        assertEquals("GYMPULSE://MEMBER/uid_xyz987", payload)
+        assertFalse(payload.contains("@"))
+        assertEquals("uid_xyz987", QrScannerHelper.parseMemberPassUid("gympulse://member/uid_xyz987 "))
+        assertNull(QrScannerHelper.parseMemberPassUid("GYMPULSE://CHECKIN/IRONFORGE-BLR-01"))
+        assertNull(QrScannerHelper.parseMemberPassUid("   "))
+
+        assertTrue(
+            QrScannerHelper.matchesGymEntranceQr(
+                "  gympulse://checkin/ironforge-blr-01  ",
+                "GYMPULSE://CHECKIN/IRONFORGE-BLR-01"
+            )
+        )
+        assertFalse(
+            QrScannerHelper.matchesGymEntranceQr(
+                "GYMPULSE://MEMBER/uid_xyz987",
+                "GYMPULSE://CHECKIN/IRONFORGE-BLR-01"
+            )
+        )
     }
 }

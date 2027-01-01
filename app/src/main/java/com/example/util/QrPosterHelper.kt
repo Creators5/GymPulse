@@ -120,7 +120,7 @@ object QrPosterHelper {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
-        canvas.drawText("SCAN AT ENTRANCE", width / 2f, 1235f, footerHeadPaint)
+        canvas.drawText("SCAN TO CHECK IN / OUT", width / 2f, 1235f, footerHeadPaint)
 
         val footerBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#CBD5E1")
@@ -128,7 +128,7 @@ object QrPosterHelper {
             textAlign = Paint.Align.CENTER
         }
         canvas.drawText(
-            "Mark attendance & update live gym crowd meter",
+            "Scan when arriving & leaving to sync live crowd",
             width / 2f,
             1295f,
             footerBodyPaint

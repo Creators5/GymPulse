@@ -168,7 +168,7 @@ fun QrPosterDialog(
                         }
 
                         Text(
-                            text = "SCAN TO MARK ATTENDANCE",
+                            text = "SCAN TO CHECK IN / OUT",
                             style = MaterialTheme.typography.labelLarge,
                             color = NeonLime,
                             fontWeight = FontWeight.Bold

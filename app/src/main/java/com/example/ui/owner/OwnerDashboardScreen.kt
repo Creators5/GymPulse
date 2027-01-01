@@ -20,11 +20,14 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
@@ -48,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.GymMemberUi
 import com.example.data.model.MemberFilter
+import com.example.data.model.MembershipStatus
 import com.example.ui.GymPulseUiState
 import com.example.ui.components.AthleticImageBanner
 import com.example.ui.components.MembershipStatusBadge
@@ -79,6 +84,7 @@ import com.example.ui.theme.StatusEmeraldBg
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.util.QrScannerHelper
 import com.example.util.openWhatsAppReminder
 
 @Composable
@@ -86,7 +92,13 @@ fun OwnerDashboardScreen(
     uiState: GymPulseUiState,
     onSearchQueryChange: (String) -> Unit,
     onFilterSelected: (MemberFilter) -> Unit,
-    onRenewMember: (String) -> Unit,
+    onQuickAssignPlan: (String, String) -> Unit,
+    onDeskToggleFloor: (String) -> Unit,
+    onToggleMemberAccess: (String) -> Unit,
+    onOpenDeskMemberFromQr: (String) -> Unit,
+    onDismissDeskMemberSheet: () -> Unit,
+    onCheckOutAllOnFloor: () -> Unit,
+    onMarkMemberReminded: (String) -> Unit,
     onRemoveMember: (String) -> Unit,
     onOpenQrPoster: () -> Unit,
     onToast: (String) -> Unit,
@@ -95,7 +107,40 @@ fun OwnerDashboardScreen(
     val context = LocalContext.current
     val gymStatus = uiState.gymStatus
     val gymName = gymStatus?.gymName ?: "IronForge Fitness Club"
+
     var memberToRemove by remember { mutableStateOf<GymMemberUi?>(null) }
+    var showOnFloorModal by rememberSaveable { mutableStateOf(false) }
+    var showBatchWhatsAppModal by rememberSaveable { mutableStateOf(false) }
+    var showManualLookupDialog by rememberSaveable { mutableStateOf(false) }
+    var scannerNotice by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val onFloorMembers = remember(uiState.allMembers, uiState.todayEpochDay) {
+        uiState.allMembers.filter { it.isCheckedInForDay(uiState.todayEpochDay) }
+    }
+    val dueMembers = remember(uiState.allMembers) {
+        uiState.allMembers.filter {
+            it.status == MembershipStatus.EXPIRING_SOON ||
+                it.status == MembershipStatus.EXPIRED ||
+                it.status == MembershipStatus.NO_PLAN
+        }
+    }
+    val deskTargetMember = remember(uiState.allMembers, uiState.deskScannedMemberUid) {
+        uiState.deskScannedMemberUid?.let { uid ->
+            uiState.allMembers.firstOrNull { it.uid == uid }
+        }
+    }
+
+    val launchDeskQrScanner = {
+        QrScannerHelper.launchQrScanner(
+            context = context,
+            onScanned = { raw -> onOpenDeskMemberFromQr(raw) },
+            onCanceled = { /* user canceled */ },
+            onUnavailableOrError = { reason ->
+                scannerNotice = reason
+                showManualLookupDialog = true
+            }
+        )
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -106,7 +151,7 @@ fun OwnerDashboardScreen(
                 .fillMaxSize()
                 .widthIn(max = 600.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "owner_banner") {
                 AthleticImageBanner(
@@ -144,6 +189,70 @@ fun OwnerDashboardScreen(
                 )
             }
 
+            item(key = "front_desk_scanner_strip") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = launchDeskQrScanner,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ElectricCyan,
+                            contentColor = OnNeonLime
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .heightIn(min = 48.dp)
+                            .testTag("owner_scan_member_qr_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCodeScanner,
+                            contentDescription = "Scan Member QR Pass",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Scan Member Pass",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            scannerNotice = null
+                            showManualLookupDialog = true
+                        },
+                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .heightIn(min = 48.dp)
+                            .testTag("owner_manual_id_lookup_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Keyboard,
+                            contentDescription = "Desk ID Lookup",
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "ID Lookup",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ElectricCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             item(key = "kpi_row") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -157,19 +266,90 @@ fun OwnerDashboardScreen(
                         modifier = Modifier.weight(1f)
                     )
                     OwnerKpiCard(
-                        title = "Today's QR",
-                        value = uiState.ownerStats.todayCheckIns.toString(),
+                        title = "On Floor",
+                        value = "${uiState.ownerStats.currentlyOnFloorCount}/${uiState.ownerStats.todayCheckIns}",
                         icon = Icons.Rounded.QrCodeScanner,
                         accentColor = ElectricCyan,
-                        modifier = Modifier.weight(1f)
+                        onClick = { showOnFloorModal = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("kpi_on_floor_card")
                     )
                     OwnerKpiCard(
                         title = "Expiring",
                         value = uiState.ownerStats.expiringSoonCount.toString(),
                         icon = Icons.Rounded.WarningAmber,
                         accentColor = StatusAmber,
-                        modifier = Modifier.weight(1f)
+                        onClick = { showBatchWhatsAppModal = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("kpi_expiring_card")
                     )
+                }
+            }
+
+            item(key = "desk_operations_strip") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showOnFloorModal = true },
+                        border = BorderStroke(
+                            1.dp,
+                            if (onFloorMembers.isNotEmpty()) StatusEmerald.copy(alpha = 0.7f) else SlateBorder
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("owner_on_floor_roster_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                            contentDescription = "Manage Checked-In Floor Roster",
+                            tint = if (onFloorMembers.isNotEmpty()) StatusEmerald else TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "On Floor (${onFloorMembers.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (onFloorMembers.isNotEmpty()) StatusEmerald else TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { showBatchWhatsAppModal = true },
+                        border = BorderStroke(
+                            1.dp,
+                            if (dueMembers.isNotEmpty()) StatusAmber.copy(alpha = 0.7f) else SlateBorder
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("owner_remind_due_queue_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Chat,
+                            contentDescription = "Open Renewal Reminder Queue",
+                            tint = if (dueMembers.isNotEmpty()) StatusAmber else TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Remind Due (${dueMembers.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (dueMembers.isNotEmpty()) StatusAmber else TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -335,13 +515,16 @@ fun OwnerDashboardScreen(
                     MemberTrackerRowCard(
                         member = member,
                         isOnFloorToday = member.isCheckedInForDay(uiState.todayEpochDay),
+                        onQuickAssignPlan = { planType -> onQuickAssignPlan(member.uid, planType) },
+                        onDeskToggleFloor = { onDeskToggleFloor(member.uid) },
                         onWhatsAppReminder = {
                             val opened = openWhatsAppReminder(context, member, gymName)
-                            if (!opened) {
+                            if (opened) {
+                                onMarkMemberReminded(member.uid)
+                            } else {
                                 onToast("Could not open WhatsApp or browser for ${member.phone}")
                             }
                         },
-                        onRenewOneMonth = { onRenewMember(member.uid) },
                         onRequestRemove = { memberToRemove = member }
                     )
                 }
@@ -349,6 +532,62 @@ fun OwnerDashboardScreen(
 
             item { Spacer(modifier = Modifier.height(8.dp)) }
         }
+    }
+
+    deskTargetMember?.let { target ->
+        DeskMemberActionDialog(
+            member = target,
+            todayEpochDay = uiState.todayEpochDay,
+            rates = uiState.membershipRates,
+            onDismiss = onDismissDeskMemberSheet,
+            onDeskToggleFloor = onDeskToggleFloor,
+            onQuickAssignPlan = onQuickAssignPlan,
+            onToggleMemberAccess = onToggleMemberAccess,
+            onWhatsAppReminder = { m ->
+                val opened = openWhatsAppReminder(context, m, gymName)
+                if (opened) {
+                    onMarkMemberReminded(m.uid)
+                } else {
+                    onToast("Could not open WhatsApp or browser for ${m.phone}")
+                }
+            }
+        )
+    }
+
+    if (showOnFloorModal) {
+        CurrentlyOnFloorDialog(
+            onFloorMembers = onFloorMembers,
+            onDismiss = { showOnFloorModal = false },
+            onCheckOutSingle = onDeskToggleFloor,
+            onCheckOutAll = onCheckOutAllOnFloor
+        )
+    }
+
+    if (showBatchWhatsAppModal) {
+        BatchWhatsAppQueueDialog(
+            dueMembers = dueMembers,
+            remindedUidsToday = uiState.remindedMemberUidsToday,
+            onDismiss = { showBatchWhatsAppModal = false },
+            onSendWhatsAppAndMark = { member ->
+                val opened = openWhatsAppReminder(context, member, gymName)
+                if (opened) {
+                    onMarkMemberReminded(member.uid)
+                } else {
+                    onToast("Could not open WhatsApp or browser for ${member.phone}")
+                }
+            }
+        )
+    }
+
+    if (showManualLookupDialog) {
+        ManualMemberLookupDialog(
+            scannerNotice = scannerNotice,
+            onDismiss = { showManualLookupDialog = false },
+            onLookup = { query ->
+                showManualLookupDialog = false
+                onOpenDeskMemberFromQr(query)
+            }
+        )
     }
 
     memberToRemove?.let { target ->
@@ -411,14 +650,10 @@ private fun OwnerKpiCard(
     value: String,
     icon: ImageVector,
     accentColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
 ) {
-    Surface(
-        color = SlateCard,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, SlateBorder),
-        modifier = modifier
-    ) {
+    val content: @Composable () -> Unit = {
         Column(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -444,16 +679,41 @@ private fun OwnerKpiCard(
             )
         }
     }
+
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            color = SlateCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, SlateBorder),
+            modifier = modifier
+        ) {
+            content()
+        }
+    } else {
+        Surface(
+            color = SlateCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, SlateBorder),
+            modifier = modifier
+        ) {
+            content()
+        }
+    }
 }
 
 @Composable
 private fun MemberTrackerRowCard(
     member: GymMemberUi,
     isOnFloorToday: Boolean,
+    onQuickAssignPlan: (String) -> Unit,
+    onDeskToggleFloor: () -> Unit,
     onWhatsAppReminder: () -> Unit,
-    onRenewOneMonth: () -> Unit,
     onRequestRemove: () -> Unit
 ) {
+    val showQuickPlanPills = member.status == MembershipStatus.NO_PLAN ||
+        member.status == MembershipStatus.EXPIRED
+
     Surface(
         color = SlateCard,
         shape = RoundedCornerShape(18.dp),
@@ -550,6 +810,40 @@ private fun MemberTrackerRowCard(
                 }
             }
 
+            if (showQuickPlanPills) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf("1M", "3M", "6M").forEach { planType ->
+                        OutlinedButton(
+                            onClick = { onQuickAssignPlan(planType) },
+                            border = BorderStroke(1.dp, NeonLime.copy(alpha = 0.65f)),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("quick_assign_${planType.lowercase()}_${member.uid}")
+                        ) {
+                            Text(
+                                text = if (member.status == MembershipStatus.NO_PLAN) {
+                                    "Grant +$planType"
+                                } else {
+                                    "Renew +$planType"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = NeonLime,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -581,29 +875,60 @@ private fun MemberTrackerRowCard(
                     )
                 }
 
-                Button(
-                    onClick = onRenewOneMonth,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NeonLime,
-                        contentColor = OnNeonLime
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("renew_member_${member.uid}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Autorenew,
-                        contentDescription = "Renew membership by 1 month",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (member.hasAssignedPlan) "Renew +1M" else "Grant +1M",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
+                if (member.isAccessActive || isOnFloorToday) {
+                    Button(
+                        onClick = onDeskToggleFloor,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isOnFloorToday) ElectricCyan else NeonLime,
+                            contentColor = OnNeonLime
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("desk_floor_toggle_${member.uid}")
+                    ) {
+                        Icon(
+                            imageVector = if (isOnFloorToday) {
+                                Icons.AutoMirrored.Rounded.ExitToApp
+                            } else {
+                                Icons.Rounded.Login
+                            },
+                            contentDescription = if (isOnFloorToday) "Check Out Member" else "Check In Member",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = if (isOnFloorToday) "Check Out" else "Check In",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else if (!showQuickPlanPills) {
+                    Button(
+                        onClick = { onQuickAssignPlan("1M") },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NeonLime,
+                            contentColor = OnNeonLime
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("renew_member_${member.uid}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Autorenew,
+                            contentDescription = "Renew membership by 1 month",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "Renew +1M",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
                 Surface(
