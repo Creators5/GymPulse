@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -39,6 +40,7 @@ import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,13 +85,20 @@ private val DAY_OPTIONS = listOf(
 @Composable
 fun WorkoutAssignerScreen(
     uiState: GymPulseUiState,
-    onSelectMemberForPreview: (Long) -> Unit,
-    onAssignWorkout: (memberId: Long, dayIndex: Int, dayTitle: String, exerciseName: String, sets: Int, reps: String) -> Unit,
-    onDeleteExercise: (Long) -> Unit,
+    onSelectMemberForPreview: (String) -> Unit,
+    onAssignWorkout: (memberUid: String, dayIndex: Int, dayTitle: String, exerciseName: String, sets: Int, reps: String) -> Unit,
+    onDeleteExercise: (memberUid: String, exerciseId: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeMemberId = uiState.activeMember?.id ?: uiState.allMembers.firstOrNull()?.id ?: 1L
-    var selectedMemberId by rememberSaveable(activeMemberId) { mutableStateOf(activeMemberId) }
+    val activeMemberUid = uiState.activeMember?.uid ?: uiState.allMembers.firstOrNull()?.uid.orEmpty()
+    var selectedMemberUid by rememberSaveable { mutableStateOf(activeMemberUid) }
+
+    LaunchedEffect(activeMemberUid, uiState.allMembers) {
+        if (selectedMemberUid.isBlank() || uiState.allMembers.none { it.uid == selectedMemberUid }) {
+            selectedMemberUid = activeMemberUid
+        }
+    }
+
     var selectedDayIndex by rememberSaveable { mutableIntStateOf(1) }
     var exerciseName by rememberSaveable { mutableStateOf("") }
     var sets by rememberSaveable { mutableIntStateOf(4) }
@@ -118,82 +127,72 @@ fun WorkoutAssignerScreen(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Push custom exercises (sets × reps) directly to a member's active plan.",
+                        text = "Push custom exercises (sets × reps) directly to any real signed-up member.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
                 }
             }
 
-            item(key = "member_selector") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "1. Select Member",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = NeonLime
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(uiState.allMembers, key = { it.id }) { member ->
-                            val selected = member.id == selectedMemberId
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    selectedMemberId = member.id
-                                    onSelectMemberForPreview(member.id)
-                                },
-                                label = {
-                                    Text(
-                                        text = if (member.id == activeMemberId) "${member.name} (Active)" else member.name,
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = SlateCard,
-                                    labelColor = TextSecondary,
-                                    selectedContainerColor = NeonLimeContainer,
-                                    selectedLabelColor = NeonLime
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = selected,
-                                    borderColor = SlateBorder,
-                                    selectedBorderColor = NeonLime
-                                ),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("assign_member_chip_${member.id}")
+            if (uiState.allMembers.isEmpty()) {
+                item(key = "assign_no_members") {
+                    Surface(
+                        color = SlateCard,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, SlateBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Group,
+                                contentDescription = null,
+                                tint = TextMuted,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Text(
+                                text = "No real members signed up yet",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Once members sign in with Google and complete registration, you can assign workouts to their plans here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
                             )
                         }
                     }
                 }
-            }
-
-            item(key = "assign_form_card") {
-                Surface(
-                    color = SlateCard,
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, SlateBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
+            } else {
+                item(key = "member_selector") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "2. Training Day & Exercise",
+                            text = "1. Select Real Member",
                             style = MaterialTheme.typography.titleSmall,
                             color = NeonLime
                         )
-
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(DAY_OPTIONS) { (idx, label) ->
-                                val selected = idx == selectedDayIndex
+                            items(uiState.allMembers, key = { it.uid }) { member ->
+                                val selected = member.uid == selectedMemberUid
                                 FilterChip(
                                     selected = selected,
-                                    onClick = { selectedDayIndex = idx },
-                                    label = { Text(label, style = MaterialTheme.typography.labelLarge) },
+                                    onClick = {
+                                        selectedMemberUid = member.uid
+                                        onSelectMemberForPreview(member.uid)
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "${member.name} (${member.realMemberCode})",
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = SlateElevated,
+                                        containerColor = SlateCard,
                                         labelColor = TextSecondary,
                                         selectedContainerColor = NeonLimeContainer,
                                         selectedLabelColor = NeonLime
@@ -204,127 +203,71 @@ fun WorkoutAssignerScreen(
                                         borderColor = SlateBorder,
                                         selectedBorderColor = NeonLime
                                     ),
-                                    modifier = Modifier.heightIn(min = 48.dp)
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("assign_member_chip_${member.uid}")
                                 )
                             }
                         }
+                    }
+                }
 
-                        OutlinedTextField(
-                            value = exerciseName,
-                            onValueChange = {
-                                exerciseName = it
-                                validationError = null
-                            },
-                            label = { Text("Exercise Name") },
-                            placeholder = { Text("e.g., Barbell Bench Press", color = TextMuted) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.FitnessCenter,
-                                    contentDescription = null,
-                                    tint = NeonLime
-                                )
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = SlateElevated,
-                                unfocusedContainerColor = SlateElevated,
-                                focusedBorderColor = NeonLime,
-                                unfocusedBorderColor = SlateBorder,
-                                focusedTextColor = TextPrimary,
-                                unfocusedTextColor = TextPrimary,
-                                focusedLabelColor = NeonLime,
-                                unfocusedLabelColor = TextSecondary,
-                                cursorColor = NeonLime
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("assign_exercise_input")
-                        )
-
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(QUICK_EXERCISE_PRESETS) { preset ->
-                                SuggestionChip(
-                                    onClick = {
-                                        exerciseName = preset
-                                        validationError = null
-                                    },
-                                    label = {
-                                        Text(preset, style = MaterialTheme.typography.bodySmall)
-                                    },
-                                    colors = SuggestionChipDefaults.suggestionChipColors(
-                                        containerColor = SlateElevated,
-                                        labelColor = TextSecondary
-                                    ),
-                                    border = BorderStroke(1.dp, SlateBorder),
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                item(key = "assign_form_card") {
+                    Surface(
+                        color = SlateCard,
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, SlateBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            // Sets Stepper
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "Sets",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = TextSecondary
-                                )
-                                Surface(
-                                    color = SlateElevated,
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, SlateBorder)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        IconButton(
-                                            onClick = { if (sets > 1) sets-- },
-                                            modifier = Modifier.testTag("assign_sets_minus")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Remove,
-                                                contentDescription = "Decrease sets",
-                                                tint = TextPrimary
-                                            )
-                                        }
-                                        Text(
-                                            text = sets.toString(),
-                                            style = MaterialTheme.typography.titleLarge,
-                                            color = NeonLime
-                                        )
-                                        IconButton(
-                                            onClick = { if (sets < 10) sets++ },
-                                            modifier = Modifier.testTag("assign_sets_plus")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Add,
-                                                contentDescription = "Increase sets",
-                                                tint = TextPrimary
-                                            )
-                                        }
-                                    }
+                            Text(
+                                text = "2. Training Day & Exercise",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = NeonLime
+                            )
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(DAY_OPTIONS) { (idx, label) ->
+                                    val selected = idx == selectedDayIndex
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { selectedDayIndex = idx },
+                                        label = { Text(label, style = MaterialTheme.typography.labelLarge) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = SlateElevated,
+                                            labelColor = TextSecondary,
+                                            selectedContainerColor = NeonLimeContainer,
+                                            selectedLabelColor = NeonLime
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = selected,
+                                            borderColor = SlateBorder,
+                                            selectedBorderColor = NeonLime
+                                        ),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    )
                                 }
                             }
 
-                            // Reps Field
                             OutlinedTextField(
-                                value = reps,
+                                value = exerciseName,
                                 onValueChange = {
-                                    reps = it
+                                    exerciseName = it
                                     validationError = null
                                 },
-                                label = { Text("Reps / Target") },
-                                placeholder = { Text("10-12", color = TextMuted) },
+                                label = { Text("Exercise Name") },
+                                placeholder = { Text("e.g., Barbell Bench Press", color = TextMuted) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FitnessCenter,
+                                        contentDescription = null,
+                                        tint = NeonLime
+                                    )
+                                },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
@@ -339,135 +282,238 @@ fun WorkoutAssignerScreen(
                                     cursorColor = NeonLime
                                 ),
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("assign_reps_input")
+                                    .fillMaxWidth()
+                                    .testTag("assign_exercise_input")
                             )
-                        }
 
-                        if (validationError != null) {
-                            Text(
-                                text = validationError!!,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(QUICK_EXERCISE_PRESETS) { preset ->
+                                    SuggestionChip(
+                                        onClick = {
+                                            exerciseName = preset
+                                            validationError = null
+                                        },
+                                        label = {
+                                            Text(preset, style = MaterialTheme.typography.bodySmall)
+                                        },
+                                        colors = SuggestionChipDefaults.suggestionChipColors(
+                                            containerColor = SlateElevated,
+                                            labelColor = TextSecondary
+                                        ),
+                                        border = BorderStroke(1.dp, SlateBorder),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    )
+                                }
+                            }
 
-                        Button(
-                            onClick = {
-                                when {
-                                    exerciseName.isBlank() -> {
-                                        validationError = "Enter an exercise name or tap a quick preset."
-                                    }
-                                    reps.isBlank() -> {
-                                        validationError = "Enter a target rep range (e.g., 10-12)."
-                                    }
-                                    else -> {
-                                        onAssignWorkout(
-                                            selectedMemberId,
-                                            selectedDayIndex,
-                                            selectedDayTitle,
-                                            exerciseName,
-                                            sets,
-                                            reps
-                                        )
-                                        exerciseName = ""
-                                        validationError = null
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Sets",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = TextSecondary
+                                    )
+                                    Surface(
+                                        color = SlateElevated,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, SlateBorder)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            IconButton(
+                                                onClick = { if (sets > 1) sets-- },
+                                                modifier = Modifier.testTag("assign_sets_minus")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Remove,
+                                                    contentDescription = "Decrease sets",
+                                                    tint = TextPrimary
+                                                )
+                                            }
+                                            Text(
+                                                text = sets.toString(),
+                                                style = MaterialTheme.typography.titleLarge,
+                                                color = NeonLime
+                                            )
+                                            IconButton(
+                                                onClick = { if (sets < 10) sets++ },
+                                                modifier = Modifier.testTag("assign_sets_plus")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Add,
+                                                    contentDescription = "Increase sets",
+                                                    tint = TextPrimary
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = NeonLime,
-                                contentColor = OnNeonLime
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .testTag("assign_workout_submit")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Assign Exercise ($sets × $reps)",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+
+                                OutlinedTextField(
+                                    value = reps,
+                                    onValueChange = {
+                                        reps = it
+                                        validationError = null
+                                    },
+                                    label = { Text("Reps / Target") },
+                                    placeholder = { Text("10-12", color = TextMuted) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = SlateElevated,
+                                        unfocusedContainerColor = SlateElevated,
+                                        focusedBorderColor = NeonLime,
+                                        unfocusedBorderColor = SlateBorder,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                        focusedLabelColor = NeonLime,
+                                        unfocusedLabelColor = TextSecondary,
+                                        cursorColor = NeonLime
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("assign_reps_input")
+                                )
+                            }
+
+                            if (validationError != null) {
+                                Text(
+                                    text = validationError!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
+                            Button(
+                                onClick = {
+                                    when {
+                                        selectedMemberUid.isBlank() -> {
+                                            validationError = "Select a member first."
+                                        }
+                                        exerciseName.isBlank() -> {
+                                            validationError = "Enter an exercise name or tap a quick preset."
+                                        }
+                                        reps.isBlank() -> {
+                                            validationError = "Enter a target rep range (e.g., 10-12)."
+                                        }
+                                        else -> {
+                                            onAssignWorkout(
+                                                selectedMemberUid,
+                                                selectedDayIndex,
+                                                selectedDayTitle,
+                                                exerciseName,
+                                                sets,
+                                                reps
+                                            )
+                                            exerciseName = ""
+                                            validationError = null
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = NeonLime,
+                                    contentColor = OnNeonLime
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .testTag("assign_workout_submit")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Assign Exercise ($sets × $reps)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            item(key = "assigned_list_header") {
-                val memberName = uiState.allMembers.firstOrNull { it.id == selectedMemberId }?.name ?: "Member"
-                Text(
-                    text = "Active Plan for $memberName",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary
-                )
-            }
-
-            val dayExercises = uiState.activeMemberExercises.filter { it.dayIndex == selectedDayIndex }
-            if (dayExercises.isEmpty()) {
-                item(key = "no_assigned_for_day") {
-                    Surface(
-                        color = SlateCard,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, SlateBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "No exercises assigned yet for $selectedDayTitle. Use the form above to add one.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
+                item(key = "assigned_list_header") {
+                    val memberName = uiState.allMembers.firstOrNull { it.uid == selectedMemberUid }?.name ?: "Member"
+                    Text(
+                        text = "Active Plan for $memberName",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary
+                    )
                 }
-            } else {
-                items(dayExercises, key = { it.id }) { exercise ->
-                    Surface(
-                        color = SlateCard,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, SlateBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+
+                val dayExercises = uiState.activeMemberExercises.filter { it.dayIndex == selectedDayIndex }
+                if (dayExercises.isEmpty()) {
+                    item(key = "no_assigned_for_day") {
+                        Surface(
+                            color = SlateCard,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, SlateBorder),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            Text(
+                                text = "No exercises assigned yet for $selectedDayTitle. Use the form above to add one.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    }
+                } else {
+                    items(dayExercises, key = { it.id }) { exercise ->
+                        Surface(
+                            color = SlateCard,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, SlateBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = exercise.exerciseName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${exercise.sets} sets × ${exercise.reps} reps • ${exercise.completedSets}/${exercise.sets} done",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (exercise.isFullyComplete) StatusEmerald else TextSecondary
-                                )
-                            }
-                            IconButton(
-                                onClick = { onDeleteExercise(exercise.id) },
-                                modifier = Modifier.testTag("delete_assigned_exercise_${exercise.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Remove exercise",
-                                    tint = TextMuted
-                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = exercise.exerciseName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${exercise.sets} sets × ${exercise.reps} reps • ${exercise.completedSets}/${exercise.sets} done",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (exercise.isFullyComplete) StatusEmerald else TextSecondary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteExercise(selectedMemberUid, exercise.id) },
+                                    modifier = Modifier.testTag("delete_assigned_exercise_${exercise.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Remove exercise",
+                                        tint = TextMuted
+                                    )
+                                }
                             }
                         }
                     }

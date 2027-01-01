@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.util.Log
 import com.example.data.model.AiBudgetTier
+import com.example.data.model.AiCoachMessage
 import com.example.data.model.AiDietPreference
 import com.example.data.model.AiFitnessGoal
 import com.example.data.model.AiPlanRequest
@@ -12,6 +13,7 @@ import com.example.data.model.GeneratedWorkoutDay
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
@@ -112,6 +114,14 @@ class AiPlanGeneratorService {
         }
     }
 
+    private fun buildCoachChatConfig(level: ThinkingLevel) = generationConfig {
+        maxOutputTokens = 2048
+        temperature = 0.7f
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
     private val primaryModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-4-hydrogen",
@@ -125,6 +135,36 @@ class AiPlanGeneratorService {
             modelName = "gemini-3.5-flash-lite",
             generationConfig = buildGenerationConfig(ThinkingLevel.MINIMAL),
             systemInstruction = systemPrompt
+        )
+    }
+
+    private val coachPrimaryModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = buildCoachChatConfig(ThinkingLevel.LOW),
+            systemInstruction = content {
+                text(
+                    "You are GymPulse AI Coach for IronForge Fitness Club members in India. " +
+                        "You give concise, motivating, actionable gym and Indian nutrition coaching. " +
+                        "When asked to swap exercises, suggest exact sets x reps and safe form cues. " +
+                        "When asked about Indian meals, provide affordable household options with " +
+                        "approx calories, protein, carbs, and fats so members can immediately type them " +
+                        "into their Meal & Workout Editor. Keep answers scannable with short bullet points."
+                )
+            }
+        )
+    }
+
+    private val coachFallbackModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = buildCoachChatConfig(ThinkingLevel.MINIMAL),
+            systemInstruction = content {
+                text(
+                    "You are GymPulse AI Coach for Indian gym members. Provide concise, practical " +
+                        "exercise swaps (sets x reps) and affordable Indian meal swaps (calories and protein)."
+                )
+            }
         )
     }
 
@@ -144,10 +184,12 @@ class AiPlanGeneratorService {
     }
 
     private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
         block: suspend (GenerativeModel) -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; failing over", e)
@@ -159,7 +201,7 @@ class AiPlanGeneratorService {
             }
             Log.w(TAG, "Primary model hit transient error; failing over", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
     suspend fun generatePlan(
@@ -167,7 +209,7 @@ class AiPlanGeneratorService {
         onPartialProgress: (Int) -> Unit = {}
     ): GeneratedFitnessPlan {
         val prompt = buildPrompt(request)
-        val jsonString = runWithFallback { model ->
+        val jsonString = runWithFallback(primaryModel, fallbackModel) { model ->
             val buffer = StringBuilder()
             model.generateContentStream(prompt).collect { chunk ->
                 val delta = chunk.text
@@ -186,6 +228,49 @@ class AiPlanGeneratorService {
         return parsePlanJson(jsonString, request)
     }
 
+    suspend fun streamCoachReply(
+        userMessage: String,
+        memberContextSummary: String,
+        history: List<AiCoachMessage>,
+        onStreamingText: (String) -> Unit
+    ): String {
+        val recentHistory = history
+            .filter { it.text.isNotBlank() }
+            .takeLast(8)
+            .map { msg ->
+                content(role = if (msg.isFromUser) "user" else "model") {
+                    text(msg.text)
+                }
+            }
+
+        val contextualMessage = buildString {
+            if (memberContextSummary.isNotBlank()) {
+                appendLine("[Current Member & Live Gym Context]")
+                appendLine(memberContextSummary)
+                appendLine()
+            }
+            append(userMessage.trim())
+        }
+
+        val fullReply = runWithFallback(coachPrimaryModel, coachFallbackModel) { model ->
+            val chat = model.startChat(history = recentHistory as List<Content>)
+            val buffer = StringBuilder()
+            chat.sendMessageStream(contextualMessage).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onStreamingText(buffer.toString())
+                }
+            }
+            buffer.toString()
+        }
+
+        if (fullReply.isBlank()) {
+            throw IllegalStateException("AI Coach returned an empty reply.")
+        }
+        return fullReply
+    }
+
     private fun buildPrompt(request: AiPlanRequest): String {
         val goalGuidance = when (request.goal) {
             AiFitnessGoal.FAT_LOSS -> "Calorie deficit (~22-25 kcal/kg), high protein (~1.6-1.8g/kg), compound lifts + metabolic conditioning."
@@ -196,13 +281,16 @@ class AiPlanGeneratorService {
             AiBudgetTier.STUDENT -> "Student Budget: keep monthly food cost low using soya chunks, roasted chana, moong dal, oats, poha, roti, rice, curd, and eggs/chicken only if allowed."
             AiBudgetTier.STANDARD -> "Standard Budget: balanced Indian fitness staples including paneer, Greek/hung curd, whey optional, chicken breast, eggs, dal, and rotis."
         }
+        val notesLine = request.customNotes.trim().takeIf { it.isNotEmpty() }
+            ?.let { "\n            - Special Focus / Injuries / Equipment Notes: $it" }
+            ?: ""
 
         return """
             Create a structured 5-day gym workout split and a 4-meal daily Indian diet chart for:
             - Body Weight: ${request.weightKg} kg
             - Goal: ${request.goal.label} ($goalGuidance)
             - Diet Preference: ${request.dietPreference.label}
-            - Budget Tier: ${request.budgetTier.label} ($budgetGuidance)
+            - Budget Tier: ${request.budgetTier.label} ($budgetGuidance)$notesLine
 
             Requirements:
             1. weeklySplit must contain exactly 5 days (dayNumber 1 to 5), each with 4 to 5 practical gym exercises (name, integer sets 2..5, reps string like "8-10" or "12-15").

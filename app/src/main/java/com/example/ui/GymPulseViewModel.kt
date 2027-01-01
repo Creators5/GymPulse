@@ -4,8 +4,8 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.AiCoachMessage
 import com.example.data.model.AiPlanRequest
-import com.example.data.model.AuthPortal
 import com.example.data.model.DietPlanUi
 import com.example.data.model.GeneratedFitnessPlan
 import com.example.data.model.GymMemberUi
@@ -25,10 +25,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 private const val TAG = "GymPulseViewModel"
 
@@ -39,24 +43,34 @@ sealed interface AiGenerationUiState {
     data class Error(val message: String) : AiGenerationUiState
 }
 
+enum class MemberRegistrationStage {
+    LOADING,
+    NEEDS_PROFILE,
+    REGISTERED
+}
+
+data class AiCoachUiState(
+    val messages: List<AiCoachMessage> = emptyList(),
+    val isStreaming: Boolean = false,
+    val streamingReply: String = "",
+    val errorMessage: String? = null
+)
+
 data class OwnerDashboardStats(
     val totalActiveMembers: Int = 0,
     val todayCheckIns: Int = 0,
     val expiringSoonCount: Int = 0,
     val expiredCount: Int = 0,
-    val pendingAccessCount: Int = 0
-)
-
-data class AuthFormState(
-    val isLoading: Boolean = false,
-    val errorMessage: String? = null,
-    val ownerAccountExists: Boolean = false
+    val pendingAccessCount: Int = 0,
+    val currentlyOnFloorCount: Int = 0
 )
 
 data class GymPulseUiState(
-    val currentSession: UserSessionUi? = null,
-    val authFormState: AuthFormState = AuthFormState(),
+    val currentSession: UserSessionUi,
     val activeRole: UserRole = UserRole.MEMBER,
+    val memberRegistrationStage: MemberRegistrationStage = MemberRegistrationStage.LOADING,
+    val isSubmittingRegistration: Boolean = false,
+    val registrationError: String? = null,
     val gymStatus: GymStatusUi? = null,
     val membershipRates: List<MembershipPlanRateUi> = emptyList(),
     val allMembers: List<GymMemberUi> = emptyList(),
@@ -69,114 +83,201 @@ data class GymPulseUiState(
     val selectedWorkoutDay: Int = 1,
     val activeMemberDietPlan: DietPlanUi? = null,
     val aiGenerationState: AiGenerationUiState = AiGenerationUiState.Idle,
-    val isSeeded: Boolean = false
+    val aiCoachState: AiCoachUiState = AiCoachUiState(),
+    val todayEpochDay: Long = 0L,
+    val firestoreErrorMessage: String? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class GymPulseViewModel(
-    private val repository: GymRepository
+    private val repository: GymRepository,
+    private val session: UserSessionUi
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
     private val selectedFilter = MutableStateFlow(MemberFilter.ALL)
     private val selectedWorkoutDay = MutableStateFlow(1)
     private val aiGenerationState = MutableStateFlow<AiGenerationUiState>(AiGenerationUiState.Idle)
-    private val isSeeded = MutableStateFlow(false)
-    private val authLoading = MutableStateFlow(false)
-    private val authError = MutableStateFlow<String?>(null)
+    private val aiCoachMessages = MutableStateFlow<List<AiCoachMessage>>(emptyList())
+    private val isCoachStreaming = MutableStateFlow(false)
+    private val coachStreamingReply = MutableStateFlow("")
+    private val coachErrorMessage = MutableStateFlow<String?>(null)
+    private val isSubmittingRegistration = MutableStateFlow(false)
+    private val registrationError = MutableStateFlow<String?>(null)
+    private val firestoreErrorMessage = MutableStateFlow<String?>(null)
 
-    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents = _toastEvents.asSharedFlow()
 
-    private val effectiveMemberId = combine(
-        repository.observeCurrentSession(),
-        repository.activeMemberIdFlow
-    ) { session, storedMemberId ->
-        when {
-            session == null -> 0L
-            session.canAccessOwner -> storedMemberId
-            else -> session.linkedMemberId
+    private val safeGymStatusFlow = repository.observeGymStatus()
+        .catch { e ->
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Gym status listener error", e)
+            firestoreErrorMessage.value = "Sync warning: ${e.localizedMessage ?: "Unable to read gym status"}"
+        }
+
+    private val safeRatesFlow = repository.observeMembershipRates()
+        .catch { e ->
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Rates listener error", e)
+        }
+
+    private val safeOwnerMembersFlow = if (session.canAccessOwner) {
+        repository.observeAllMembersForOwner()
+            .catch { e ->
+                if (e is CancellationException) throw e
+                Log.e(TAG, "Owner members listener error", e)
+                firestoreErrorMessage.value = "Could not load member list: ${e.localizedMessage ?: "Permission denied"}"
+                emit(emptyList())
+            }
+    } else {
+        flowOf(emptyList())
+    }
+
+    private val safeSelfMemberStateFlow = repository.observeSingleMemberLoadState(session.uid)
+        .catch { e ->
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Self member listener error", e)
+            firestoreErrorMessage.value = "Could not load your profile: ${e.localizedMessage ?: "Network error"}"
+            emit(GymRepository.MemberProfileLoadState.NotRegistered)
+        }
+
+    private val targetMemberUidFlow = combine(
+        safeOwnerMembersFlow,
+        repository.selectedTargetMemberUidFlow,
+        safeSelfMemberStateFlow
+    ) { ownerMembers, storedTargetUid, selfState ->
+        if (session.canAccessOwner) {
+            when {
+                storedTargetUid.isNotBlank() && ownerMembers.any { it.uid == storedTargetUid } -> storedTargetUid
+                ownerMembers.isNotEmpty() -> ownerMembers.first().uid
+                selfState is GymRepository.MemberProfileLoadState.Registered -> session.uid
+                else -> ""
+            }
+        } else {
+            session.uid
         }
     }
 
-    private val activeExercisesFlow = effectiveMemberId.flatMapLatest { memberId ->
-        repository.observeExercisesForMember(memberId)
+    private val activeExercisesFlow = targetMemberUidFlow.flatMapLatest { memberUid ->
+        if (memberUid.isBlank()) {
+            flowOf(emptyList())
+        } else {
+            repository.observeExercisesForMember(memberUid)
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                    Log.e(TAG, "Exercises listener error for $memberUid", e)
+                    emit(emptyList())
+                }
+        }
     }
 
-    private val activeDietPlanFlow = effectiveMemberId.flatMapLatest { memberId ->
-        repository.observeDietPlanForMember(memberId)
+    private val activeDietPlanFlow = targetMemberUidFlow.flatMapLatest { memberUid ->
+        if (memberUid.isBlank()) {
+            flowOf(null)
+        } else {
+            repository.observeDietPlanForMember(memberUid)
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                    Log.e(TAG, "Diet plan listener error for $memberUid", e)
+                    emit(null)
+                }
+        }
     }
 
-    private val authStateFlow = combine(
-        repository.observeCurrentSession(),
-        authLoading,
-        authError,
-        repository.observeOwnerAccountExists()
-    ) { session, loading, error, ownerExists ->
-        session to AuthFormState(
-            isLoading = loading,
-            errorMessage = error,
-            ownerAccountExists = ownerExists
+    private val aiCoachStateFlow = combine(
+        aiCoachMessages,
+        isCoachStreaming,
+        coachStreamingReply,
+        coachErrorMessage
+    ) { messages, streaming, reply, err ->
+        AiCoachUiState(
+            messages = messages,
+            isStreaming = streaming,
+            streamingReply = reply,
+            errorMessage = err
         )
     }
 
-    private val gymRatesAndMembersFlow = combine(
-        repository.observeMembershipRates(),
-        repository.observeMembers()
-    ) { rates, members -> rates to members }
+    private val registrationUiFlow = combine(
+        safeSelfMemberStateFlow,
+        isSubmittingRegistration,
+        registrationError
+    ) { selfState, submitting, err ->
+        Triple(selfState, submitting, err)
+    }
+
+    private val ownerSyncDataFlow = combine(
+        safeGymStatusFlow,
+        safeRatesFlow,
+        safeOwnerMembersFlow,
+        registrationUiFlow
+    ) { gymStatus, rates, ownerMembers, regTriple ->
+        listOf(gymStatus, rates, ownerMembers, regTriple)
+    }
 
     val uiState: StateFlow<GymPulseUiState> = combine(
-        authStateFlow,
+        ownerSyncDataFlow,
         repository.activeRoleFlow,
-        repository.observeGymStatus(),
-        gymRatesAndMembersFlow,
-        effectiveMemberId,
         searchQuery,
         selectedFilter,
         activeExercisesFlow,
         selectedWorkoutDay,
         activeDietPlanFlow,
         aiGenerationState,
-        isSeeded
+        aiCoachStateFlow,
+        targetMemberUidFlow,
+        firestoreErrorMessage
     ) { values ->
         @Suppress("UNCHECKED_CAST")
-        val authPair = values[0] as Pair<UserSessionUi?, AuthFormState>
-        val session = authPair.first
-        val authFormState = authPair.second
-        val storedRole = values[1] as UserRole
-        val gymStatus = values[2] as GymStatusUi
+        val bundle = values[0] as List<Any?>
+        val gymStatus = bundle[0] as GymStatusUi
         @Suppress("UNCHECKED_CAST")
-        val ratesAndMembers = values[3] as Pair<List<MembershipPlanRateUi>, List<GymMemberUi>>
-        val membershipRates = ratesAndMembers.first
-        val allMembers = ratesAndMembers.second
-        val memberId = values[4] as Long
-        val query = values[5] as String
-        val filter = values[6] as MemberFilter
+        val rates = bundle[1] as List<MembershipPlanRateUi>
         @Suppress("UNCHECKED_CAST")
-        val exercises = values[7] as List<WorkoutExerciseUi>
-        val day = values[8] as Int
-        val dietPlan = values[9] as DietPlanUi?
-        val aiState = values[10] as AiGenerationUiState
-        val seeded = values[11] as Boolean
+        val ownerMembers = bundle[2] as List<GymMemberUi>
+        @Suppress("UNCHECKED_CAST")
+        val regTriple = bundle[3] as Triple<GymRepository.MemberProfileLoadState, Boolean, String?>
 
-        // Only the authorized Owner can enter OWNER mode or see everyone's membership plans/days.
-        val isOwner = session?.canAccessOwner == true
+        val storedRole = values[1] as UserRole
+        val query = values[2] as String
+        val filter = values[3] as MemberFilter
+        @Suppress("UNCHECKED_CAST")
+        val exercises = values[4] as List<WorkoutExerciseUi>
+        val day = values[5] as Int
+        val dietPlan = values[6] as DietPlanUi?
+        val aiGenState = values[7] as AiGenerationUiState
+        val coachState = values[8] as AiCoachUiState
+        val targetUid = values[9] as String
+        val syncError = values[10] as String?
+
+        val isOwner = session.canAccessOwner
         val effectiveRole = if (isOwner) storedRole else UserRole.MEMBER
 
-        val activeMember = when {
-            session == null -> null
-            isOwner -> allMembers.firstOrNull { it.id == memberId } ?: allMembers.firstOrNull()
-            else -> allMembers.firstOrNull { it.id == session.linkedMemberId }
+        val selfState = regTriple.first
+        val regStage = when {
+            isOwner -> MemberRegistrationStage.REGISTERED
+            selfState is GymRepository.MemberProfileLoadState.Loading -> MemberRegistrationStage.LOADING
+            selfState is GymRepository.MemberProfileLoadState.NotRegistered -> MemberRegistrationStage.NEEDS_PROFILE
+            else -> MemberRegistrationStage.REGISTERED
+        }
+        val selfMember = (selfState as? GymRepository.MemberProfileLoadState.Registered)?.member
+
+        val activeMember = if (isOwner) {
+            ownerMembers.firstOrNull { it.uid == targetUid } ?: selfMember
+        } else {
+            selfMember
         }
 
-        val visibleMembers = if (isOwner) allMembers else emptyList()
-
+        val visibleMembers = if (isOwner) ownerMembers else emptyList()
         val filtered = if (!isOwner) {
             emptyList()
         } else {
-            allMembers.filter { member ->
+            ownerMembers.filter { member ->
                 val matchesQuery = query.isBlank() ||
                     member.name.contains(query, ignoreCase = true) ||
+                    member.email.contains(query, ignoreCase = true) ||
+                    member.realMemberCode.contains(query, ignoreCase = true) ||
                     member.phone.replace(" ", "").contains(query.replace(" ", ""))
                 val matchesFilter = when (filter) {
                     MemberFilter.ALL -> true
@@ -189,23 +290,27 @@ class GymPulseViewModel(
             }
         }
 
+        val todayEpoch = repository.currentEpochDay()
         val stats = if (!isOwner) {
             OwnerDashboardStats()
         } else {
-            val activeCount = allMembers.count {
+            val activeCount = ownerMembers.count {
                 it.status == MembershipStatus.ACTIVE || it.status == MembershipStatus.EXPIRING_SOON
             }
-            val expiringSoonCount = allMembers.count { it.status == MembershipStatus.EXPIRING_SOON }
-            val expiredCount = allMembers.count { it.status == MembershipStatus.EXPIRED }
-            val pendingAccessCount = allMembers.count {
+            val expiringSoonCount = ownerMembers.count { it.status == MembershipStatus.EXPIRING_SOON }
+            val expiredCount = ownerMembers.count { it.status == MembershipStatus.EXPIRED }
+            val pendingAccessCount = ownerMembers.count {
                 it.status == MembershipStatus.NO_PLAN || it.status == MembershipStatus.PAUSED
             }
+            val realOnFloorCount = ownerMembers.count { it.isCheckedInForDay(todayEpoch) }
+            val realTodayScans = ownerMembers.sumOf { it.checkInCountToday }
             OwnerDashboardStats(
                 totalActiveMembers = activeCount,
-                todayCheckIns = gymStatus.todayCheckIns,
+                todayCheckIns = maxOf(realTodayScans, gymStatus.todayCheckIns),
                 expiringSoonCount = expiringSoonCount,
                 expiredCount = expiredCount,
-                pendingAccessCount = pendingAccessCount
+                pendingAccessCount = pendingAccessCount,
+                currentlyOnFloorCount = realOnFloorCount
             )
         }
 
@@ -218,10 +323,12 @@ class GymPulseViewModel(
 
         GymPulseUiState(
             currentSession = session,
-            authFormState = authFormState,
             activeRole = effectiveRole,
+            memberRegistrationStage = regStage,
+            isSubmittingRegistration = regTriple.second,
+            registrationError = regTriple.third,
             gymStatus = gymStatus,
-            membershipRates = membershipRates,
+            membershipRates = rates,
             allMembers = visibleMembers,
             filteredMembers = filtered,
             searchQuery = query,
@@ -231,111 +338,77 @@ class GymPulseViewModel(
             activeMemberExercises = exercises,
             selectedWorkoutDay = resolvedDay,
             activeMemberDietPlan = dietPlan,
-            aiGenerationState = aiState,
-            isSeeded = seeded
+            aiGenerationState = aiGenState,
+            aiCoachState = coachState,
+            todayEpochDay = todayEpoch,
+            firestoreErrorMessage = syncError
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = GymPulseUiState()
+        initialValue = GymPulseUiState(
+            currentSession = session,
+            activeRole = if (session.canAccessOwner) UserRole.OWNER else UserRole.MEMBER,
+            memberRegistrationStage = if (session.canAccessOwner) {
+                MemberRegistrationStage.REGISTERED
+            } else {
+                MemberRegistrationStage.LOADING
+            },
+            todayEpochDay = repository.currentEpochDay()
+        )
     )
 
     init {
-        viewModelScope.launch {
-            repository.ensureSeeded()
-            isSeeded.value = true
+        if (session.canAccessOwner) {
+            viewModelScope.launch {
+                repository.ensureOwnerGymConfigInitialized()
+            }
+            viewModelScope.launch {
+                safeOwnerMembersFlow.collectLatest { realMembers ->
+                    repository.syncGymActivityFromRealMembers(realMembers)
+                }
+            }
         }
     }
 
-    fun clearAuthError() {
-        authError.value = null
-    }
-
-    fun login(portal: AuthPortal, email: String, password: String) {
+    fun registerSelfAsMember(fullName: String, phoneDigits: String) {
         viewModelScope.launch {
-            authLoading.value = true
-            authError.value = null
-            repository.login(portal, email, password)
-                .onSuccess { session ->
-                    val modeText = if (session.canAccessOwner) {
-                        "Welcome ${session.fullName} (Owner & Member access unlocked)"
+            isSubmittingRegistration.value = true
+            registrationError.value = null
+            repository.registerMemberProfile(
+                uid = session.uid,
+                email = session.email,
+                fullName = fullName,
+                phoneDigits = phoneDigits
+            ).onSuccess {
+                _toastEvents.tryEmit(
+                    if (session.canAccessOwner) {
+                        "Your member pass is ready!"
                     } else {
-                        "Welcome ${session.fullName} (Member view)"
+                        "Profile saved! Ask the Gym Owner to assign your membership plan."
                     }
-                    _toastEvents.tryEmit(modeText)
-                }
-                .onFailure { err ->
-                    authError.value = err.message ?: "Login failed."
-                }
-            authLoading.value = false
-        }
-    }
-
-    fun signUpOwner(fullName: String, email: String, password: String) {
-        viewModelScope.launch {
-            authLoading.value = true
-            authError.value = null
-            repository.signUpOwner(fullName, email, password)
-                .onSuccess { session ->
-                    _toastEvents.tryEmit("Owner Console unlocked for ${session.email}")
-                }
-                .onFailure { err ->
-                    authError.value = err.message ?: "Owner registration failed."
-                }
-            authLoading.value = false
-        }
-    }
-
-    fun signUpMember(
-        fullName: String,
-        phone: String,
-        email: String,
-        password: String
-    ) {
-        viewModelScope.launch {
-            authLoading.value = true
-            authError.value = null
-            repository.signUpMember(fullName, phone, email, password)
-                .onSuccess { session ->
-                    val msg = if (session.canAccessOwner) {
-                        "Welcome ${session.fullName} (Owner & Member access unlocked)"
-                    } else {
-                        "Account created! Ask the Gym Owner to assign your membership plan."
-                    }
-                    _toastEvents.tryEmit(msg)
-                }
-                .onFailure { err ->
-                    authError.value = err.message ?: "Member sign up failed."
-                }
-            authLoading.value = false
-        }
-    }
-
-    fun logout() {
-        viewModelScope.launch {
-            authError.value = null
-            aiGenerationState.value = AiGenerationUiState.Idle
-            repository.logout()
+                )
+            }.onFailure { err ->
+                registrationError.value = err.message ?: "Could not complete registration."
+            }
+            isSubmittingRegistration.value = false
         }
     }
 
     fun switchRole(role: UserRole) {
-        val canAccessOwner = uiState.value.currentSession?.canAccessOwner == true
-        if (!canAccessOwner && role == UserRole.OWNER) {
-            return
-        }
+        if (!session.canAccessOwner && role == UserRole.OWNER) return
         viewModelScope.launch {
             repository.setActiveRole(role)
         }
     }
 
-    fun selectActiveMember(memberId: Long) {
-        if (!isOwnerSession()) return
+    fun selectActiveMember(memberUid: String) {
+        if (!session.canAccessOwner) return
         viewModelScope.launch {
-            repository.setActiveMemberId(memberId)
-            val memberName = uiState.value.allMembers.firstOrNull { it.id == memberId }?.name
+            repository.setSelectedTargetMemberUid(memberUid)
+            val memberName = uiState.value.allMembers.firstOrNull { it.uid == memberUid }?.name
             if (memberName != null) {
-                _toastEvents.tryEmit("Switched member companion to $memberName")
+                _toastEvents.tryEmit("Switched companion view to $memberName")
             }
         }
     }
@@ -348,107 +421,106 @@ class GymPulseViewModel(
         selectedFilter.value = filter
     }
 
-    private fun isOwnerSession(): Boolean {
-        return uiState.value.currentSession?.canAccessOwner == true
+    fun renewMemberOneMonth(memberUid: String) {
+        renewMemberByDuration(memberUid, 1)
     }
 
-    fun renewMemberOneMonth(memberId: Long) {
-        if (!isOwnerSession()) {
+    fun renewMemberByDuration(memberUid: String, months: Int) {
+        if (!session.canAccessOwner) {
             _toastEvents.tryEmit("Only the Gym Owner can renew memberships.")
             return
         }
         viewModelScope.launch {
-            repository.renewMemberOneMonth(memberId)
-            val name = uiState.value.allMembers.firstOrNull { it.id == memberId }?.name ?: "Member"
-            _toastEvents.tryEmit("Renewed $name's membership by +1 Month")
-        }
-    }
-
-    fun renewMemberByDuration(memberId: Long, months: Int) {
-        if (!isOwnerSession()) {
-            _toastEvents.tryEmit("Only the Gym Owner can renew memberships.")
-            return
-        }
-        viewModelScope.launch {
-            repository.renewMemberByDuration(memberId, months)
-            val name = uiState.value.allMembers.firstOrNull { it.id == memberId }?.name ?: "Member"
-            _toastEvents.tryEmit("Renewed $name's membership by +${months}M")
+            repository.renewMemberByDuration(memberUid, months)
+                .onSuccess {
+                    val name = uiState.value.allMembers.firstOrNull { it.uid == memberUid }?.name ?: "Member"
+                    _toastEvents.tryEmit("Renewed $name's membership by +${months}M")
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Failed to renew membership.")
+                }
         }
     }
 
     fun updateGlobalRatesForAllMembers(rate1M: Int, rate3M: Int, rate6M: Int) {
-        if (!isOwnerSession()) {
+        if (!session.canAccessOwner) {
             _toastEvents.tryEmit("Only the Gym Owner can set membership rates.")
             return
         }
         viewModelScope.launch {
             repository.updateGlobalRatesForAllMembers(rate1M, rate3M, rate6M)
-            _toastEvents.tryEmit("Updated 1M/3M/6M rates for all members")
+                .onSuccess {
+                    _toastEvents.tryEmit("Updated 1M / 3M / 6M rates for all members")
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Could not update rates.")
+                }
         }
     }
 
     fun updateMemberMembership(
-        memberId: Long,
+        memberUid: String,
         planType: String,
         customRateInr: Int?,
         startEpochDay: Long,
         expiryEpochDay: Long,
         hasMembershipAccess: Boolean
     ) {
-        if (!isOwnerSession()) {
+        if (!session.canAccessOwner) {
             _toastEvents.tryEmit("Only the Gym Owner can assign plans, dates, or access.")
             return
         }
         viewModelScope.launch {
             repository.updateMemberMembership(
-                memberId = memberId,
+                memberUid = memberUid,
                 planType = planType,
                 customRateInr = customRateInr,
                 startEpochDay = startEpochDay,
                 expiryEpochDay = expiryEpochDay,
                 hasMembershipAccess = hasMembershipAccess
-            )
-            val name = uiState.value.allMembers.firstOrNull { it.id == memberId }?.name ?: "Member"
-            val summary = if (planType == "NONE") {
-                "Removed membership plan for $name"
-            } else if (!hasMembershipAccess) {
-                "Updated $name ($planType • Access Paused)"
-            } else {
-                "Assigned $planType plan & access to $name"
+            ).onSuccess {
+                val name = uiState.value.allMembers.firstOrNull { it.uid == memberUid }?.name ?: "Member"
+                val summary = when {
+                    planType == "NONE" -> "Removed membership plan for $name"
+                    !hasMembershipAccess -> "Updated $name ($planType • Access Paused)"
+                    else -> "Assigned $planType plan & access to $name"
+                }
+                _toastEvents.tryEmit(summary)
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Failed to update membership.")
             }
-            _toastEvents.tryEmit(summary)
         }
     }
 
-    fun assignWorkout(
-        memberId: Long,
-        dayIndex: Int,
-        dayTitle: String,
-        exerciseName: String,
-        sets: Int,
-        reps: String
-    ) {
-        if (!isOwnerSession()) return
-        viewModelScope.launch {
-            repository.assignWorkoutToMember(
-                memberId = memberId,
-                dayIndex = dayIndex,
-                dayTitle = dayTitle,
-                exerciseName = exerciseName,
-                sets = sets,
-                reps = reps
-            )
-            val memberName = uiState.value.allMembers.firstOrNull { it.id == memberId }?.name ?: "Member"
-            _toastEvents.tryEmit("Assigned $exerciseName ($sets × $reps) to $memberName")
+    fun removeMember(memberUid: String) {
+        if (!session.canAccessOwner) {
+            _toastEvents.tryEmit("Only the Gym Owner can remove members.")
+            return
         }
-    }
-
-    fun simulateQrCheckIn() {
-        val memberId = uiState.value.activeMember?.id ?: return
+        val memberName = uiState.value.allMembers.firstOrNull { it.uid == memberUid }?.name ?: "Member"
         viewModelScope.launch {
-            repository.simulateMemberCheckIn(memberId)
+            repository.removeMemberCompletely(memberUid)
                 .onSuccess {
-                    _toastEvents.tryEmit("QR Check-In recorded! Live crowd updated.")
+                    _toastEvents.tryEmit("Removed $memberName from membership list.")
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Failed to remove member.")
+                }
+        }
+    }
+
+    fun toggleQrCheckInOut() {
+        val memberUid = uiState.value.activeMember?.uid ?: return
+        viewModelScope.launch {
+            repository.toggleRealMemberCheckInOut(memberUid)
+                .onSuccess { checkedIn ->
+                    _toastEvents.tryEmit(
+                        if (checkedIn) {
+                            "Checked IN on floor! Live occupancy updated."
+                        } else {
+                            "Checked OUT from floor. Live occupancy updated."
+                        }
+                    )
                 }
                 .onFailure { err ->
                     _toastEvents.tryEmit(
@@ -465,13 +537,117 @@ class GymPulseViewModel(
     fun toggleSet(exercise: WorkoutExerciseUi, setIndex: Int) {
         viewModelScope.launch {
             repository.toggleExerciseSet(exercise, setIndex)
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Could not update set.")
+                }
         }
     }
 
-    fun deleteExercise(exerciseId: Long) {
-        if (!isOwnerSession()) return
+    fun saveWorkoutExercise(
+        exerciseId: String?,
+        dayIndex: Int,
+        dayTitle: String,
+        exerciseName: String,
+        sets: Int,
+        reps: String,
+        targetMemberUid: String? = null,
+        existingCompletedSets: Int = 0
+    ) {
+        val resolvedUid = if (targetMemberUid != null && session.canAccessOwner) {
+            targetMemberUid
+        } else {
+            uiState.value.activeMember?.uid ?: session.uid
+        }
+        if (resolvedUid.isBlank()) return
+
         viewModelScope.launch {
-            repository.deleteExercise(exerciseId)
+            repository.upsertExercise(
+                memberUid = resolvedUid,
+                exerciseId = exerciseId,
+                dayIndex = dayIndex,
+                dayTitle = dayTitle,
+                exerciseName = exerciseName,
+                sets = sets,
+                reps = reps,
+                aiGenerated = false,
+                existingCompletedSets = existingCompletedSets
+            ).onSuccess {
+                selectedWorkoutDay.value = dayIndex
+                val action = if (exerciseId == null) "Added" else "Updated"
+                _toastEvents.tryEmit("$action $exerciseName ($sets × $reps)")
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.message ?: "Could not save exercise.")
+            }
+        }
+    }
+
+    fun deleteWorkoutExercise(exerciseId: String, targetMemberUid: String? = null) {
+        val resolvedUid = if (targetMemberUid != null && session.canAccessOwner) {
+            targetMemberUid
+        } else {
+            uiState.value.activeMember?.uid ?: session.uid
+        }
+        if (resolvedUid.isBlank()) return
+
+        viewModelScope.launch {
+            repository.deleteExercise(resolvedUid, exerciseId)
+                .onSuccess {
+                    _toastEvents.tryEmit("Removed exercise from workout plan")
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Could not remove exercise.")
+                }
+        }
+    }
+
+    fun saveDietMeal(
+        mealId: String?,
+        mealSlot: String,
+        foodItems: String,
+        calories: Int,
+        proteinGrams: Int,
+        carbsGrams: Int,
+        fatsGrams: Int
+    ) {
+        val memberUid = uiState.value.activeMember?.uid ?: session.uid
+        if (memberUid.isBlank()) return
+        val existingPlan = uiState.value.activeMemberDietPlan
+
+        viewModelScope.launch {
+            repository.upsertMeal(
+                memberUid = memberUid,
+                mealId = mealId,
+                mealSlot = mealSlot,
+                foodItems = foodItems,
+                calories = calories,
+                proteinGrams = proteinGrams,
+                carbsGrams = carbsGrams,
+                fatsGrams = fatsGrams,
+                existingDietPlan = existingPlan
+            ).onSuccess {
+                val verb = if (mealId == null) "Added" else "Updated"
+                _toastEvents.tryEmit("$verb $mealSlot in your meal planner")
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.message ?: "Could not save meal.")
+            }
+        }
+    }
+
+    fun deleteDietMeal(mealId: String) {
+        val memberUid = uiState.value.activeMember?.uid ?: session.uid
+        if (memberUid.isBlank()) return
+        val existingPlan = uiState.value.activeMemberDietPlan
+
+        viewModelScope.launch {
+            repository.deleteMeal(
+                memberUid = memberUid,
+                mealId = mealId,
+                existingDietPlan = existingPlan
+            ).onSuccess {
+                _toastEvents.tryEmit("Removed meal from diet planner")
+            }.onFailure { err ->
+                _toastEvents.tryEmit(err.localizedMessage ?: "Could not delete meal.")
+            }
         }
     }
 
@@ -501,12 +677,21 @@ class GymPulseViewModel(
 
     fun saveGeneratedPlanToActiveMember() {
         val currentPreview = aiGenerationState.value as? AiGenerationUiState.Preview ?: return
-        val memberId = uiState.value.activeMember?.id ?: return
+        val memberUid = uiState.value.activeMember?.uid ?: session.uid
+        if (memberUid.isBlank()) {
+            _toastEvents.tryEmit("Register a member profile before saving an AI plan.")
+            return
+        }
         viewModelScope.launch {
-            repository.saveGeneratedPlanToMember(memberId, currentPreview.plan)
-            selectedWorkoutDay.value = 1
-            aiGenerationState.value = AiGenerationUiState.Idle
-            _toastEvents.tryEmit("Saved AI 5-day split & Indian diet to your active plan!")
+            repository.saveGeneratedPlanToMember(memberUid, currentPreview.plan)
+                .onSuccess {
+                    selectedWorkoutDay.value = 1
+                    aiGenerationState.value = AiGenerationUiState.Idle
+                    _toastEvents.tryEmit("Saved AI 5-day split & Indian diet to your planner!")
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit(err.localizedMessage ?: "Failed to save AI plan.")
+                }
         }
     }
 
@@ -514,17 +699,105 @@ class GymPulseViewModel(
         aiGenerationState.value = AiGenerationUiState.Idle
     }
 
+    fun sendAiCoachMessage(rawMessage: String) {
+        val trimmed = rawMessage.trim()
+        if (trimmed.isEmpty() || isCoachStreaming.value) return
+
+        val historySnapshot = aiCoachMessages.value
+        val userMsg = AiCoachMessage(
+            id = UUID.randomUUID().toString(),
+            isFromUser = true,
+            text = trimmed
+        )
+        aiCoachMessages.value = historySnapshot + userMsg
+        coachErrorMessage.value = null
+        coachStreamingReply.value = ""
+        isCoachStreaming.value = true
+
+        val stateSnapshot = uiState.value
+        val contextSummary = buildMemberContextSummary(stateSnapshot)
+
+        viewModelScope.launch {
+            try {
+                val reply = repository.streamAiCoachReply(
+                    userMessage = trimmed,
+                    memberContextSummary = contextSummary,
+                    history = historySnapshot
+                ) { partial ->
+                    coachStreamingReply.value = partial
+                }
+                val botMsg = AiCoachMessage(
+                    id = UUID.randomUUID().toString(),
+                    isFromUser = false,
+                    text = reply
+                )
+                aiCoachMessages.value = aiCoachMessages.value + botMsg
+                coachStreamingReply.value = ""
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "AI Coach timed out", e)
+                coachErrorMessage.value = "AI Coach timed out. Tap send to try again."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI Coach failed", e)
+                coachErrorMessage.value = e.localizedMessage ?: "AI Coach could not respond right now."
+            } finally {
+                isCoachStreaming.value = false
+            }
+        }
+    }
+
+    fun clearCoachChat() {
+        if (isCoachStreaming.value) return
+        aiCoachMessages.value = emptyList()
+        coachStreamingReply.value = ""
+        coachErrorMessage.value = null
+    }
+
+    fun dismissFirestoreError() {
+        firestoreErrorMessage.value = null
+    }
+
     fun emitToast(message: String) {
         _toastEvents.tryEmit(message)
     }
 
+    private fun buildMemberContextSummary(state: GymPulseUiState): String {
+        val member = state.activeMember
+        val gym = state.gymStatus
+        val dayExercises = state.activeMemberExercises.filter { it.dayIndex == state.selectedWorkoutDay }
+        val diet = state.activeMemberDietPlan
+
+        return buildString {
+            appendLine("Member: ${member?.name ?: session.fullName} (Plan: ${member?.planType ?: "NONE"})")
+            if (gym != null) {
+                appendLine("Live Gym Floor: ${gym.activeOccupancy}/${gym.maxCapacity} active (${gym.crowdLevel.label}), Today QR scans: ${gym.todayCheckIns}")
+            }
+            if (dayExercises.isNotEmpty()) {
+                val exSummary = dayExercises.joinToString("; ") { "${it.exerciseName} ${it.sets}x${it.reps}" }
+                appendLine("Day ${state.selectedWorkoutDay} Exercises: $exSummary")
+            } else {
+                appendLine("Workouts: No exercises added yet for Day ${state.selectedWorkoutDay}.")
+            }
+            if (diet != null && diet.meals.isNotEmpty()) {
+                val mealSummary = diet.meals.joinToString("; ") {
+                    "${it.mealSlot}: ${it.foodItems} (${it.calories}kcal, ${it.proteinGrams}g P)"
+                }
+                appendLine("Diet (${diet.dietPreference}, ${diet.budgetTier}, ${diet.totalCalories} kcal, ${diet.totalProteinGrams}g P): $mealSummary")
+            } else {
+                appendLine("Diet: Empty meal planner.")
+            }
+        }
+    }
+
     class Factory(
-        private val repository: GymRepository
+        private val repository: GymRepository,
+        private val session: UserSessionUi
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             if (modelClass.isAssignableFrom(GymPulseViewModel::class.java)) {
-                return GymPulseViewModel(repository) as T
+                return GymPulseViewModel(repository, session) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }

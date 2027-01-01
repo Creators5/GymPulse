@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-gympulse-8b6859da-cac3-463a-8d02-5b656ac1df83</string>
     <string name="recaptcha_site_key" translatable="false">6Lct-VUuAAAAAAxvckJ_bhhJR7ZC70Q8Nh5lQ8We</string>
 </resources>

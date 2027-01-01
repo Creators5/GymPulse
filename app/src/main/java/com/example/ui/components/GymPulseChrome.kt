@@ -120,7 +120,8 @@ fun GymPulseTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -133,7 +134,7 @@ fun GymPulseTopBar(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(38.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(
                                 Brush.linearGradient(
@@ -149,13 +150,14 @@ fun GymPulseTopBar(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
                             text = "GymPulse",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = gymName,
@@ -171,14 +173,9 @@ fun GymPulseTopBar(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (canAccessOwner) {
-                        RoleSwitcherToggle(
-                            activeRole = activeRole,
-                            onRoleSelected = onRoleSelected
-                        )
-                    } else {
+                    if (!canAccessOwner) {
                         Surface(
                             color = SlateCard,
                             shape = RoundedCornerShape(12.dp),
@@ -217,6 +214,14 @@ fun GymPulseTopBar(
                     }
                 }
             }
+
+            if (canAccessOwner) {
+                RoleSwitcherToggle(
+                    activeRole = activeRole,
+                    onRoleSelected = onRoleSelected,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }
@@ -234,23 +239,27 @@ fun RoleSwitcherToggle(
         modifier = modifier
     ) {
         Row(
-            modifier = Modifier.padding(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             RoleOptionPill(
-                label = "Owner",
+                label = "Owner Console",
                 icon = Icons.Rounded.Storefront,
                 selected = activeRole == UserRole.OWNER,
                 onClick = { onRoleSelected(UserRole.OWNER) },
-                testTag = "role_toggle_owner"
+                testTag = "role_toggle_owner",
+                modifier = Modifier.weight(1f)
             )
             RoleOptionPill(
-                label = "Member",
+                label = "Member View",
                 icon = Icons.Rounded.Person,
                 selected = activeRole == UserRole.MEMBER,
                 onClick = { onRoleSelected(UserRole.MEMBER) },
-                testTag = "role_toggle_member"
+                testTag = "role_toggle_member",
+                modifier = Modifier.weight(1f)
             )
         }
     }
@@ -262,7 +271,8 @@ private fun RoleOptionPill(
     icon: ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    modifier: Modifier = Modifier
 ) {
     val bgColor by animateColorAsState(
         targetValue = if (selected) NeonLime else Color.Transparent,
@@ -276,15 +286,15 @@ private fun RoleOptionPill(
     )
 
     Row(
-        modifier = Modifier
-            .heightIn(min = 40.dp)
+        modifier = modifier
+            .heightIn(min = 42.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(bgColor)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.Center
     ) {
         Icon(
             imageVector = icon,
@@ -292,11 +302,14 @@ private fun RoleOptionPill(
             tint = contentColor,
             modifier = Modifier.size(16.dp)
         )
+        Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = contentColor
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

@@ -23,11 +23,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -40,7 +43,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -64,7 +72,10 @@ import com.example.ui.theme.SlateBorder
 import com.example.ui.theme.SlateCard
 import com.example.ui.theme.SlateElevated
 import com.example.ui.theme.StatusAmber
+import com.example.ui.theme.StatusCrimson
+import com.example.ui.theme.StatusCrimsonBg
 import com.example.ui.theme.StatusEmerald
+import com.example.ui.theme.StatusEmeraldBg
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -75,7 +86,8 @@ fun OwnerDashboardScreen(
     uiState: GymPulseUiState,
     onSearchQueryChange: (String) -> Unit,
     onFilterSelected: (MemberFilter) -> Unit,
-    onRenewMember: (Long) -> Unit,
+    onRenewMember: (String) -> Unit,
+    onRemoveMember: (String) -> Unit,
     onOpenQrPoster: () -> Unit,
     onToast: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -83,6 +95,7 @@ fun OwnerDashboardScreen(
     val context = LocalContext.current
     val gymStatus = uiState.gymStatus
     val gymName = gymStatus?.gymName ?: "IronForge Fitness Club"
+    var memberToRemove by remember { mutableStateOf<GymMemberUi?>(null) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -101,7 +114,7 @@ fun OwnerDashboardScreen(
                     contentDescription = "IronForge Fitness Club floor",
                     badgeText = "OWNER CONSOLE",
                     title = gymName,
-                    subtitle = "${gymStatus?.gymBranch ?: "Indiranagar, Bengaluru"} • Live Sync Active",
+                    subtitle = "${gymStatus?.gymBranch ?: "Indiranagar"} • ${uiState.ownerStats.currentlyOnFloorCount} on floor now",
                     trailingAction = {
                         Button(
                             onClick = onOpenQrPoster,
@@ -137,7 +150,7 @@ fun OwnerDashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OwnerKpiCard(
-                        title = "Active Members",
+                        title = "Active",
                         value = uiState.ownerStats.totalActiveMembers.toString(),
                         icon = Icons.Rounded.Group,
                         accentColor = NeonLime,
@@ -151,7 +164,7 @@ fun OwnerDashboardScreen(
                         modifier = Modifier.weight(1f)
                     )
                     OwnerKpiCard(
-                        title = "Expiring Soon",
+                        title = "Expiring",
                         value = uiState.ownerStats.expiringSoonCount.toString(),
                         icon = Icons.Rounded.WarningAmber,
                         accentColor = StatusAmber,
@@ -168,7 +181,7 @@ fun OwnerDashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Fee & Expiry Tracker",
+                            text = "Real Member Tracker",
                             style = MaterialTheme.typography.headlineSmall,
                             color = TextPrimary
                         )
@@ -184,7 +197,7 @@ fun OwnerDashboardScreen(
                         onValueChange = onSearchQueryChange,
                         placeholder = {
                             Text(
-                                text = "Search member name or +91 number",
+                                text = "Search name, email, ID, or +91",
                                 color = TextMuted
                             )
                         },
@@ -276,30 +289,40 @@ fun OwnerDashboardScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Search,
+                                imageVector = Icons.Rounded.Group,
                                 contentDescription = null,
                                 tint = TextMuted,
                                 modifier = Modifier.size(36.dp)
                             )
                             Text(
-                                text = "No matching members found",
+                                text = if (uiState.allMembers.isEmpty()) {
+                                    "No real members signed up yet"
+                                } else {
+                                    "No matching members found"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary
                             )
                             Text(
-                                text = "Try clearing the search query or switching status filter.",
+                                text = if (uiState.allMembers.isEmpty()) {
+                                    "All sample data is removed. Real users appear here as soon as they sign in with Google."
+                                } else {
+                                    "Try clearing the search query or switching status filter."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
-                            OutlinedButton(
-                                onClick = {
-                                    onSearchQueryChange("")
-                                    onFilterSelected(MemberFilter.ALL)
-                                },
-                                border = BorderStroke(1.dp, NeonLime),
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Text("Reset Filters", color = NeonLime)
+                            if (uiState.allMembers.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onSearchQueryChange("")
+                                        onFilterSelected(MemberFilter.ALL)
+                                    },
+                                    border = BorderStroke(1.dp, NeonLime),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Reset Filters", color = NeonLime)
+                                }
                             }
                         }
                     }
@@ -307,23 +330,78 @@ fun OwnerDashboardScreen(
             } else {
                 items(
                     items = uiState.filteredMembers,
-                    key = { it.id }
+                    key = { it.uid }
                 ) { member ->
                     MemberTrackerRowCard(
                         member = member,
+                        isOnFloorToday = member.isCheckedInForDay(uiState.todayEpochDay),
                         onWhatsAppReminder = {
                             val opened = openWhatsAppReminder(context, member, gymName)
                             if (!opened) {
                                 onToast("Could not open WhatsApp or browser for ${member.phone}")
                             }
                         },
-                        onRenewOneMonth = { onRenewMember(member.id) }
+                        onRenewOneMonth = { onRenewMember(member.uid) },
+                        onRequestRemove = { memberToRemove = member }
                     )
                 }
             }
 
             item { Spacer(modifier = Modifier.height(8.dp)) }
         }
+    }
+
+    memberToRemove?.let { target ->
+        AlertDialog(
+            onDismissRequest = { memberToRemove = null },
+            containerColor = SlateCard,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.PersonRemove,
+                    contentDescription = null,
+                    tint = StatusCrimson
+                )
+            },
+            title = {
+                Text(
+                    text = "Remove ${target.name}?",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = "This removes ${target.name} (${target.realMemberCode}, ${target.email}) from your gym membership list, clears their workouts/diet, and updates live occupancy.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveMember(target.uid)
+                        memberToRemove = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StatusCrimson,
+                        contentColor = TextPrimary
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_remove_member_button")
+                ) {
+                    Text("Remove Member", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { memberToRemove = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
     }
 }
 
@@ -371,8 +449,10 @@ private fun OwnerKpiCard(
 @Composable
 private fun MemberTrackerRowCard(
     member: GymMemberUi,
+    isOnFloorToday: Boolean,
     onWhatsAppReminder: () -> Unit,
-    onRenewOneMonth: () -> Unit
+    onRenewOneMonth: () -> Unit,
+    onRequestRemove: () -> Unit
 ) {
     Surface(
         color = SlateCard,
@@ -380,11 +460,11 @@ private fun MemberTrackerRowCard(
         border = BorderStroke(1.dp, SlateBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("member_card_${member.id}")
+            .testTag("member_card_${member.uid}")
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -397,7 +477,7 @@ private fun MemberTrackerRowCard(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = member.name,
@@ -416,7 +496,7 @@ private fun MemberTrackerRowCard(
                                 text = if (member.hasAssignedPlan) {
                                     "${member.planType} • ₹${member.effectiveRateInr}"
                                 } else {
-                                    "Pending Plan"
+                                    "No Plan"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (member.hasAssignedPlan) NeonLime else StatusAmber,
@@ -425,6 +505,13 @@ private fun MemberTrackerRowCard(
                             )
                         }
                     }
+                    Text(
+                        text = "${member.realMemberCode} • ${member.email}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ElectricCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         text = if (member.hasAssignedPlan) {
                             "${member.phone} • ${member.clampedDaysRemaining}d left (Exp: ${member.formattedExpiry})"
@@ -436,17 +523,37 @@ private fun MemberTrackerRowCard(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
-                MembershipStatusBadge(
-                    status = member.status,
-                    daysRemaining = member.daysRemaining
-                )
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    MembershipStatusBadge(
+                        status = member.status,
+                        daysRemaining = member.daysRemaining
+                    )
+                    if (isOnFloorToday) {
+                        Surface(
+                            color = StatusEmeraldBg,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, StatusEmerald.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = "On Floor • ${member.checkInCountToday} QR",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusEmerald,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
                     onClick = onWhatsAppReminder,
@@ -456,7 +563,7 @@ private fun MemberTrackerRowCard(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .testTag("whatsapp_reminder_${member.id}")
+                        .testTag("whatsapp_reminder_${member.uid}")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Chat,
@@ -466,7 +573,7 @@ private fun MemberTrackerRowCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "WhatsApp Reminder",
+                        text = "WhatsApp",
                         style = MaterialTheme.typography.labelLarge,
                         color = StatusEmerald,
                         maxLines = 1,
@@ -484,7 +591,7 @@ private fun MemberTrackerRowCard(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .testTag("renew_member_${member.id}")
+                        .testTag("renew_member_${member.uid}")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Autorenew,
@@ -497,6 +604,23 @@ private fun MemberTrackerRowCard(
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
+                }
+
+                Surface(
+                    color = StatusCrimsonBg,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, StatusCrimson.copy(alpha = 0.45f))
+                ) {
+                    IconButton(
+                        onClick = onRequestRemove,
+                        modifier = Modifier.testTag("remove_member_${member.uid}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Remove ${member.name} from membership list",
+                            tint = StatusCrimson
+                        )
+                    }
                 }
             }
         }

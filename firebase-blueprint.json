@@ -1,0 +1,371 @@
+{
+  "entities": {
+    "GymConfig": {
+      "title": "GymConfig",
+      "description": "Gym metadata, global membership rates, and real-time occupancy counters computed from real members.",
+      "type": "object",
+      "properties": {
+        "gymName": {
+          "type": "string",
+          "description": "Gym club display name"
+        },
+        "gymBranch": {
+          "type": "string",
+          "description": "Gym branch location"
+        },
+        "qrPayload": {
+          "type": "string",
+          "description": "QR check-in payload URI"
+        },
+        "maxCapacity": {
+          "type": "integer",
+          "description": "Maximum gym floor capacity"
+        },
+        "rate1M": {
+          "type": "integer",
+          "description": "Global 1-month plan rate in INR"
+        },
+        "rate3M": {
+          "type": "integer",
+          "description": "Global 3-month plan rate in INR"
+        },
+        "rate6M": {
+          "type": "integer",
+          "description": "Global 6-month plan rate in INR"
+        },
+        "activeOccupancy": {
+          "type": "integer",
+          "description": "Current number of real checked-in members on floor"
+        },
+        "todayCheckIns": {
+          "type": "integer",
+          "description": "Total real QR check-ins recorded today"
+        },
+        "activityEpochDay": {
+          "type": "integer",
+          "description": "UTC epoch day corresponding to activeOccupancy and todayCheckIns"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when config was created (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when config was last updated (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "gymName",
+        "gymBranch",
+        "qrPayload",
+        "maxCapacity",
+        "rate1M",
+        "rate3M",
+        "rate6M",
+        "activeOccupancy",
+        "todayCheckIns",
+        "activityEpochDay",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemberProfile": {
+      "title": "MemberProfile",
+      "description": "Real signed-up gym member profile, membership plan, access flag, and real floor check-in state.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the signed-up user"
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified Google account email"
+        },
+        "name": {
+          "type": "string",
+          "description": "Member full name"
+        },
+        "phone": {
+          "type": "string",
+          "description": "Formatted phone number"
+        },
+        "planType": {
+          "type": "string",
+          "enum": ["NONE", "1M", "3M", "6M"],
+          "description": "Owner-assigned membership plan code"
+        },
+        "customRateInr": {
+          "type": "integer",
+          "description": "Optional owner-assigned custom rate in INR"
+        },
+        "startEpochDay": {
+          "type": "integer",
+          "description": "Membership start UTC epoch day"
+        },
+        "expiryEpochDay": {
+          "type": "integer",
+          "description": "Membership expiry UTC epoch day"
+        },
+        "hasMembershipAccess": {
+          "type": "boolean",
+          "description": "Whether owner has enabled active gym access"
+        },
+        "checkedInFloor": {
+          "type": "boolean",
+          "description": "True if this real member is currently checked in on the gym floor"
+        },
+        "lastCheckInMillis": {
+          "type": "integer",
+          "description": "Timestamp in epoch millis of latest real check-in"
+        },
+        "lastCheckInEpochDay": {
+          "type": "integer",
+          "description": "UTC epoch day of latest real check-in"
+        },
+        "checkInCountToday": {
+          "type": "integer",
+          "description": "Number of real check-ins performed today"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of member registration (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile/plan update (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "name",
+        "phone",
+        "planType",
+        "startEpochDay",
+        "expiryEpochDay",
+        "hasMembershipAccess",
+        "checkedInFloor",
+        "lastCheckInMillis",
+        "lastCheckInEpochDay",
+        "checkInCountToday",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkoutExercise": {
+      "title": "WorkoutExercise",
+      "description": "Member workout exercise belonging to a specific day in their planner (editable by member or owner).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Member Firebase Auth UID"
+        },
+        "dayIndex": {
+          "type": "integer",
+          "description": "Workout day index (1 to 7)"
+        },
+        "dayTitle": {
+          "type": "string",
+          "description": "Workout day title"
+        },
+        "exerciseName": {
+          "type": "string",
+          "description": "Exercise display name"
+        },
+        "sets": {
+          "type": "integer",
+          "description": "Target set count (1 to 10)"
+        },
+        "reps": {
+          "type": "string",
+          "description": "Target rep range string"
+        },
+        "completedSets": {
+          "type": "integer",
+          "description": "Sets completed in current session"
+        },
+        "aiGenerated": {
+          "type": "boolean",
+          "description": "True if generated by Gemini AI Coach"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of update (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "dayIndex",
+        "dayTitle",
+        "exerciseName",
+        "sets",
+        "reps",
+        "completedSets",
+        "aiGenerated",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DietMeta": {
+      "title": "DietMeta",
+      "description": "Header targets and nutrition preferences for a member's diet plan.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Member Firebase Auth UID"
+        },
+        "planTitle": {
+          "type": "string",
+          "description": "Title of the active diet plan"
+        },
+        "goal": {
+          "type": "string",
+          "description": "Fitness goal label"
+        },
+        "dietPreference": {
+          "type": "string",
+          "description": "Pure Veg, Eggetarian, or Non-Veg"
+        },
+        "budgetTier": {
+          "type": "string",
+          "description": "Budget tier label"
+        },
+        "totalCalories": {
+          "type": "integer",
+          "description": "Sum of meal calories in kcal"
+        },
+        "totalProteinGrams": {
+          "type": "integer",
+          "description": "Sum of meal protein in grams"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of update (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "planTitle",
+        "goal",
+        "dietPreference",
+        "budgetTier",
+        "totalCalories",
+        "totalProteinGrams",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DietMeal": {
+      "title": "DietMeal",
+      "description": "Single meal entry inside a member's editable Indian meal planner.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Member Firebase Auth UID"
+        },
+        "mealOrder": {
+          "type": "integer",
+          "description": "Display sort order"
+        },
+        "mealSlot": {
+          "type": "string",
+          "description": "Meal slot label such as Breakfast or Lunch"
+        },
+        "foodItems": {
+          "type": "string",
+          "description": "Detailed foods and quantities"
+        },
+        "calories": {
+          "type": "integer",
+          "description": "Meal calories in kcal"
+        },
+        "proteinGrams": {
+          "type": "integer",
+          "description": "Meal protein in grams"
+        },
+        "carbsGrams": {
+          "type": "integer",
+          "description": "Meal carbs in grams"
+        },
+        "fatsGrams": {
+          "type": "integer",
+          "description": "Meal fats in grams"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of update (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "mealOrder",
+        "mealSlot",
+        "foodItems",
+        "calories",
+        "proteinGrams",
+        "carbsGrams",
+        "fatsGrams",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/gym_config/{configId}": {
+      "schema": {
+        "$ref": "#/entities/GymConfig"
+      },
+      "description": "Single global gym configuration document ('main') storing rates, gym details, and real-time floor counters."
+    },
+    "/members/{memberUid}": {
+      "schema": {
+        "$ref": "#/entities/MemberProfile"
+      },
+      "description": "Real registered gym members keyed by Firebase Auth UID. Strictly isolated per-member read except for authorized owner."
+    },
+    "/members/{memberUid}/exercises/{exerciseId}": {
+      "schema": {
+        "$ref": "#/entities/WorkoutExercise"
+      },
+      "description": "Workout exercises for a real member, editable by the member and owner."
+    },
+    "/members/{memberUid}/dietMeta/{metaId}": {
+      "schema": {
+        "$ref": "#/entities/DietMeta"
+      },
+      "description": "Diet plan metadata document ('current') for a real member."
+    },
+    "/members/{memberUid}/dietMeals/{mealId}": {
+      "schema": {
+        "$ref": "#/entities/DietMeal"
+      },
+      "description": "Editable daily Indian meals for a real member."
+    }
+  }
+}

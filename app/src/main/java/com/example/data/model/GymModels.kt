@@ -1,5 +1,11 @@
 package com.example.data.model
 
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
 const val AUTHORIZED_OWNER_EMAIL = "creatoradda1164@gmail.com"
 
 enum class UserRole(val label: String) {
@@ -7,22 +13,11 @@ enum class UserRole(val label: String) {
     MEMBER("Member")
 }
 
-enum class AuthPortal(val label: String) {
-    MEMBER("Member Portal"),
-    OWNER("Owner Portal")
-}
-
-enum class AuthMode(val label: String) {
-    LOGIN("Login"),
-    SIGN_UP("Sign Up")
-}
-
 data class UserSessionUi(
-    val userId: Long,
+    val uid: String,
     val email: String,
     val fullName: String,
-    val canAccessOwner: Boolean,
-    val linkedMemberId: Long
+    val canAccessOwner: Boolean
 )
 
 enum class MembershipStatus(val label: String) {
@@ -71,7 +66,8 @@ data class MembershipPlanRateUi(
 )
 
 data class GymMemberUi(
-    val id: Long,
+    val uid: String,
+    val email: String,
     val name: String,
     val phone: String,
     val planType: String,
@@ -80,14 +76,28 @@ data class GymMemberUi(
     val startEpochDay: Long,
     val expiryEpochDay: Long,
     val hasMembershipAccess: Boolean,
+    val checkedInFloor: Boolean,
+    val lastCheckInEpochDay: Long,
+    val checkInCountToday: Int,
     val daysRemaining: Long,
     val status: MembershipStatus,
     val formattedStartDate: String,
     val formattedExpiry: String
 ) {
-    val hasAssignedPlan: Boolean get() = planType != "NONE"
-    val isAccessActive: Boolean get() = hasMembershipAccess && hasAssignedPlan && daysRemaining >= 0L
-    val clampedDaysRemaining: Long get() = if (hasAssignedPlan) maxOf(0L, daysRemaining) else 0L
+    val realMemberCode: String
+        get() = "UID-${uid.take(6).uppercase()}"
+
+    val hasAssignedPlan: Boolean
+        get() = planType != "NONE"
+
+    val isAccessActive: Boolean
+        get() = hasMembershipAccess && hasAssignedPlan && daysRemaining >= 0L
+
+    val clampedDaysRemaining: Long
+        get() = if (hasAssignedPlan) maxOf(0L, daysRemaining) else 0L
+
+    fun isCheckedInForDay(todayEpochDay: Long): Boolean =
+        checkedInFloor && lastCheckInEpochDay == todayEpochDay && isAccessActive
 }
 
 data class GymStatusUi(
@@ -97,25 +107,27 @@ data class GymStatusUi(
     val activeOccupancy: Int,
     val maxCapacity: Int,
     val todayCheckIns: Int,
+    val activityEpochDay: Long,
     val crowdLevel: CrowdLevel
 )
 
 data class WorkoutExerciseUi(
-    val id: Long,
-    val memberId: Long,
+    val id: String,
+    val memberUid: String,
     val dayIndex: Int,
     val dayTitle: String,
     val exerciseName: String,
     val sets: Int,
     val reps: String,
     val completedSets: Int,
-    val isAiGenerated: Boolean
+    val aiGenerated: Boolean
 ) {
-    val isFullyComplete: Boolean get() = completedSets >= sets
+    val isFullyComplete: Boolean
+        get() = completedSets >= sets
 }
 
 data class DietMealUi(
-    val id: Long,
+    val id: String,
     val mealOrder: Int,
     val mealSlot: String,
     val foodItems: String,
@@ -126,7 +138,7 @@ data class DietMealUi(
 )
 
 data class DietPlanUi(
-    val memberId: Long,
+    val memberUid: String,
     val planTitle: String,
     val goal: String,
     val dietPreference: String,
@@ -140,7 +152,15 @@ data class AiPlanRequest(
     val weightKg: Int,
     val goal: AiFitnessGoal,
     val dietPreference: AiDietPreference,
-    val budgetTier: AiBudgetTier
+    val budgetTier: AiBudgetTier,
+    val customNotes: String = ""
+)
+
+data class AiCoachMessage(
+    val id: String,
+    val isFromUser: Boolean,
+    val text: String,
+    val timestampMillis: Long = System.currentTimeMillis()
 )
 
 data class GeneratedExerciseItem(
@@ -174,4 +194,90 @@ data class GeneratedFitnessPlan(
     val goal: AiFitnessGoal,
     val dietPreference: AiDietPreference,
     val budgetTier: AiBudgetTier
+)
+
+// --- FIRESTORE DATA MODELS (1:1 parity with firestore.rules) ---
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreGymConfig(
+    val gymName: String = "IronForge Fitness Club",
+    val gymBranch: String = "Indiranagar, Bengaluru",
+    val qrPayload: String = "GYMPULSE://CHECKIN/IRONFORGE-BLR-01",
+    val maxCapacity: Long = 35L,
+    val rate1M: Long = 1200L,
+    val rate3M: Long = 3200L,
+    val rate6M: Long = 5800L,
+    val activeOccupancy: Long = 0L,
+    val todayCheckIns: Long = 0L,
+    val activityEpochDay: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreMemberDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val email: String = "",
+    val name: String = "",
+    val phone: String = "",
+    val planType: String = "NONE",
+    val customRateInr: Long? = null,
+    val startEpochDay: Long = 0L,
+    val expiryEpochDay: Long = 0L,
+    val hasMembershipAccess: Boolean = false,
+    val checkedInFloor: Boolean = false,
+    val lastCheckInMillis: Long = 0L,
+    val lastCheckInEpochDay: Long = 0L,
+    val checkInCountToday: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreExerciseDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val dayIndex: Long = 1L,
+    val dayTitle: String = "",
+    val exerciseName: String = "",
+    val sets: Long = 3L,
+    val reps: String = "10-12",
+    val completedSets: Long = 0L,
+    val aiGenerated: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreDietMetaDoc(
+    val userId: String = "",
+    val planTitle: String = "My Indian Diet Plan",
+    val goal: String = "Recomp",
+    val dietPreference: String = "Eggetarian",
+    val budgetTier: String = "Student Budget",
+    val totalCalories: Long = 0L,
+    val totalProteinGrams: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FirestoreDietMealDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val mealOrder: Long = 1L,
+    val mealSlot: String = "",
+    val foodItems: String = "",
+    val calories: Long = 0L,
+    val proteinGrams: Long = 0L,
+    val carbsGrams: Long = 0L,
+    val fatsGrams: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )

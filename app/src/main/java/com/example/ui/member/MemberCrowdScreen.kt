@@ -25,10 +25,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CardMembership
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
@@ -37,6 +39,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,18 +83,21 @@ import com.example.ui.theme.TextSecondary
 @Composable
 fun MemberCrowdScreen(
     uiState: GymPulseUiState,
-    canSwitchDemoMembers: Boolean,
-    onSimulateCheckIn: () -> Unit,
-    onSelectActiveMember: (Long) -> Unit,
+    canSwitchMembers: Boolean,
+    onToggleFloorCheckIn: () -> Unit,
+    onSelectActiveMember: (String) -> Unit,
+    onEnrollOwnerSelf: () -> Unit,
     onNavigateToPlan: () -> Unit,
-    onNavigateToAiCoach: () -> Unit,
+    onNavigateToAiCoach: (String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val gymStatus = uiState.gymStatus
     val activeMember = uiState.activeMember
-    val activeOccupancy = gymStatus?.activeOccupancy ?: 14
+    val activeOccupancy = gymStatus?.activeOccupancy ?: 0
     val maxCapacity = gymStatus?.maxCapacity ?: 35
-    val crowdLevel = gymStatus?.crowdLevel ?: CrowdLevel.MODERATE
+    val todayCheckIns = gymStatus?.todayCheckIns ?: 0
+    val crowdLevel = gymStatus?.crowdLevel ?: CrowdLevel.LOW
+    val isOnFloorToday = activeMember?.isCheckedInForDay(uiState.todayEpochDay) == true
 
     val completedSets = uiState.activeMemberExercises.sumOf { it.completedSets }
     val totalSets = uiState.activeMemberExercises.sumOf { it.sets }
@@ -107,7 +115,7 @@ fun MemberCrowdScreen(
         ) {
             item(key = "member_hero") {
                 val planSubtitle = when {
-                    activeMember == null -> "IronForge Fitness Club"
+                    activeMember == null -> gymStatus?.gymName ?: "IronForge Fitness Club"
                     activeMember.hasAssignedPlan ->
                         "${gymStatus?.gymName ?: "IronForge Fitness Club"} • ${activeMember.planType} Plan"
                     else ->
@@ -116,8 +124,8 @@ fun MemberCrowdScreen(
                 AthleticImageBanner(
                     drawableRes = R.drawable.img_gym_hero,
                     contentDescription = "Member gym floor banner",
-                    badgeText = "MEMBER PASS",
-                    title = "Hey, ${activeMember?.name?.substringBefore(" ") ?: "Athlete"}!",
+                    badgeText = activeMember?.realMemberCode ?: "MEMBER PASS",
+                    title = "Hey, ${(activeMember?.name ?: uiState.currentSession.fullName).substringBefore(" ")}!",
                     subtitle = planSubtitle,
                     trailingAction = {
                         if (activeMember != null) {
@@ -132,27 +140,74 @@ fun MemberCrowdScreen(
 
             if (activeMember != null) {
                 item(key = "member_held_membership") {
-                    MemberMembershipCard(member = activeMember)
+                    MemberMembershipCard(
+                        member = activeMember,
+                        isOnFloorToday = isOnFloorToday
+                    )
+                }
+            } else if (canSwitchMembers) {
+                item(key = "owner_no_real_members_card") {
+                    Surface(
+                        color = SlateCard,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, NeonLime.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "No Real Members Signed Up Yet",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "When athletes join via Google Sign-In, you can preview their Member Companion here, or enroll yourself as a real member to test floor check-ins & plans.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                            OutlinedButton(
+                                onClick = onEnrollOwnerSelf,
+                                border = BorderStroke(1.dp, NeonLime),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PersonAdd,
+                                    contentDescription = null,
+                                    tint = NeonLime,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Enroll My Account as Member",
+                                    color = NeonLime,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            if (canSwitchDemoMembers && uiState.allMembers.isNotEmpty()) {
-                item(key = "demo_member_switcher") {
+            if (canSwitchMembers && uiState.allMembers.isNotEmpty()) {
+                item(key = "real_member_switcher") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Demo Member Profile (synced with Owner view)",
+                            text = "Owner Preview • Real Signed-Up Members (${uiState.allMembers.size})",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(uiState.allMembers.take(5), key = { it.id }) { member ->
-                                val selected = member.id == activeMember?.id
+                            items(uiState.allMembers, key = { it.uid }) { member ->
+                                val selected = member.uid == activeMember?.uid
                                 FilterChip(
                                     selected = selected,
-                                    onClick = { onSelectActiveMember(member.id) },
+                                    onClick = { onSelectActiveMember(member.uid) },
                                     label = {
                                         Text(
-                                            text = member.name,
+                                            text = "${member.name} (${member.realMemberCode})",
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                         )
@@ -181,11 +236,67 @@ fun MemberCrowdScreen(
                 LiveCrowdMeterCard(
                     activeOccupancy = activeOccupancy,
                     maxCapacity = maxCapacity,
-                    todayCheckIns = gymStatus?.todayCheckIns ?: 42,
+                    todayCheckIns = todayCheckIns,
                     crowdLevel = crowdLevel,
                     canCheckIn = activeMember?.isAccessActive == true,
-                    onSimulateCheckIn = onSimulateCheckIn
+                    isOnFloorToday = isOnFloorToday,
+                    onToggleFloorCheckIn = onToggleFloorCheckIn
                 )
+            }
+
+            item(key = "ai_quick_coach_strip") {
+                Surface(
+                    color = SlateCard,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Quick AI Floor Coaching",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ElectricCyan
+                            )
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val quickPrompts = listOf(
+                                "30-min express workout" to "Build me a fast 30-minute express workout right now based on the live gym crowd ($activeOccupancy/$maxCapacity active) and my current split.",
+                                "₹50 pre-workout food" to "Suggest a quick ₹50 Indian pre-workout snack I can eat before hitting the gym floor today.",
+                                "Form & warmup cue" to "Give me a 5-minute dynamic warmup and top form cues for my current workout day."
+                            )
+                            items(quickPrompts) { (chipLabel, fullPrompt) ->
+                                SuggestionChip(
+                                    onClick = { onNavigateToAiCoach(fullPrompt) },
+                                    label = {
+                                        Text(
+                                            text = chipLabel,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    },
+                                    colors = SuggestionChipDefaults.suggestionChipColors(
+                                        containerColor = SlateElevated,
+                                        labelColor = TextPrimary
+                                    ),
+                                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.4f)),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             item(key = "member_quick_links") {
@@ -221,7 +332,7 @@ fun MemberCrowdScreen(
                                 text = if (totalSets > 0) {
                                     "$completedSets/$totalSets sets done"
                                 } else {
-                                    "View workouts & diet"
+                                    "Edit workouts & diet"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
@@ -231,7 +342,7 @@ fun MemberCrowdScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = "Open",
+                                    text = "Edit & Track",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = NeonLime
                                 )
@@ -246,7 +357,7 @@ fun MemberCrowdScreen(
                     }
 
                     Surface(
-                        onClick = onNavigateToAiCoach,
+                        onClick = { onNavigateToAiCoach(null) },
                         color = SlateCard,
                         shape = RoundedCornerShape(18.dp),
                         border = BorderStroke(1.dp, NeonLime.copy(alpha = 0.45f)),
@@ -265,14 +376,14 @@ fun MemberCrowdScreen(
                                 modifier = Modifier.size(22.dp)
                             )
                             Text(
-                                text = "AI Diet & Split",
+                                text = "AI Coach",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary
                             )
                             Text(
                                 text = uiState.activeMemberDietPlan?.let {
                                     "${it.totalCalories} kcal • ${it.totalProteinGrams}g P"
-                                } ?: "Custom Indian meals",
+                                } ?: "Live chat & 5-day plans",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
@@ -281,7 +392,7 @@ fun MemberCrowdScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = "Generate",
+                                    text = "Ask AI",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = ElectricCyan
                                 )
@@ -303,7 +414,10 @@ fun MemberCrowdScreen(
 }
 
 @Composable
-private fun MemberMembershipCard(member: GymMemberUi) {
+private fun MemberMembershipCard(
+    member: GymMemberUi,
+    isOnFloorToday: Boolean
+) {
     val (accentColor, bgColor, accessHeadline, accessSubtext) = when (member.status) {
         MembershipStatus.ACTIVE -> listOf(
             StatusEmerald,
@@ -365,7 +479,8 @@ private fun MemberMembershipCard(member: GymMemberUi) {
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.CardMembership,
@@ -373,15 +488,22 @@ private fun MemberMembershipCard(member: GymMemberUi) {
                         tint = NeonLime,
                         modifier = Modifier.size(20.dp)
                     )
-                    Text(
-                        text = if (member.hasAssignedPlan) {
-                            "My Plan: ${member.planType} (₹${member.effectiveRateInr})"
-                        } else {
-                            "My Plan: None Assigned"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary
-                    )
+                    Column {
+                        Text(
+                            text = if (member.hasAssignedPlan) {
+                                "My Plan: ${member.planType} (₹${member.effectiveRateInr})"
+                            } else {
+                                "My Plan: None Assigned"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "${member.realMemberCode} • ${member.email}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ElectricCyan
+                        )
+                    }
                 }
                 Icon(
                     imageVector = if (member.isAccessActive) Icons.Rounded.VerifiedUser else Icons.Rounded.Lock,
@@ -401,12 +523,26 @@ private fun MemberMembershipCard(member: GymMemberUi) {
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text(
-                        text = daysDisplay,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = fg,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = daysDisplay,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = fg,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (isOnFloorToday) {
+                            Text(
+                                text = "● Checked In",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = StatusEmerald,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                     Text(
                         text = if (member.hasAssignedPlan) {
                             "Start: ${member.formattedStartDate}  •  Expires: ${member.formattedExpiry}"
@@ -435,7 +571,8 @@ private fun LiveCrowdMeterCard(
     todayCheckIns: Int,
     crowdLevel: CrowdLevel,
     canCheckIn: Boolean,
-    onSimulateCheckIn: () -> Unit
+    isOnFloorToday: Boolean,
+    onToggleFloorCheckIn: () -> Unit
 ) {
     val targetFraction = (activeOccupancy.toFloat() / maxCapacity.coerceAtLeast(1)).coerceIn(0f, 1f)
     val animatedFraction by animateFloatAsState(
@@ -473,7 +610,7 @@ private fun LiveCrowdMeterCard(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Real-time floor occupancy",
+                        text = "Synced from real floor check-ins",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -484,7 +621,7 @@ private fun LiveCrowdMeterCard(
                     border = BorderStroke(1.dp, SlateBorder)
                 ) {
                     Text(
-                        text = "Today: $todayCheckIns scans",
+                        text = "Today: $todayCheckIns QR",
                         style = MaterialTheme.typography.labelSmall,
                         color = NeonLime,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -509,7 +646,6 @@ private fun LiveCrowdMeterCard(
                     )
                     val arcSize = Size(diameter, diameter)
 
-                    // Track arc (220 degrees)
                     drawArc(
                         color = Color(0xFF1F2733),
                         startAngle = 160f,
@@ -520,7 +656,6 @@ private fun LiveCrowdMeterCard(
                         style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
                     )
 
-                    // Active fill arc
                     drawArc(
                         brush = Brush.horizontalGradient(
                             colors = listOf(NeonLime, crowdColor)
@@ -545,39 +680,65 @@ private fun LiveCrowdMeterCard(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "$activeOccupancy people active — ${crowdLevel.label} $crowdEmoji",
+                        text = "$activeOccupancy active — ${crowdLevel.label} $crowdEmoji",
                         style = MaterialTheme.typography.labelLarge,
                         color = crowdColor
                     )
                 }
             }
 
-            Button(
-                onClick = onSimulateCheckIn,
-                enabled = canCheckIn,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = NeonLime,
-                    contentColor = OnNeonLime,
-                    disabledContainerColor = SlateElevated,
-                    disabledContentColor = TextSecondary
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .testTag("simulate_qr_checkin_button")
-            ) {
-                Icon(
-                    imageVector = if (canCheckIn) Icons.Rounded.QrCodeScanner else Icons.Rounded.Lock,
-                    contentDescription = "Simulate QR Check-In",
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (canCheckIn) "Simulate QR Check-In" else "Active Owner Plan Required",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
+            if (isOnFloorToday) {
+                OutlinedButton(
+                    onClick = onToggleFloorCheckIn,
+                    border = BorderStroke(1.5.dp, ElectricCyan),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("qr_checkout_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                        contentDescription = "Check Out from Gym Floor",
+                        tint = ElectricCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Check Out from Floor",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ElectricCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            } else {
+                Button(
+                    onClick = onToggleFloorCheckIn,
+                    enabled = canCheckIn,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NeonLime,
+                        contentColor = OnNeonLime,
+                        disabledContainerColor = SlateElevated,
+                        disabledContentColor = TextSecondary
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("qr_checkin_button")
+                ) {
+                    Icon(
+                        imageVector = if (canCheckIn) Icons.Rounded.QrCodeScanner else Icons.Rounded.Lock,
+                        contentDescription = "QR Floor Check-In",
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (canCheckIn) "QR Floor Check-In" else "Active Owner Plan Required",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }

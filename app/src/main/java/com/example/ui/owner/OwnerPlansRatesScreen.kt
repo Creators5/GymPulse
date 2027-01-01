@@ -27,8 +27,11 @@ import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CurrencyRupee
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditCalendar
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -40,6 +43,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -66,7 +70,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.GymMemberUi
-import com.example.data.model.MembershipStatus
 import com.example.ui.GymPulseUiState
 import com.example.ui.components.MembershipStatusBadge
 import com.example.ui.theme.ElectricCyan
@@ -96,14 +99,15 @@ fun OwnerPlansRatesScreen(
     uiState: GymPulseUiState,
     onUpdateGlobalRatesForAllMembers: (rate1M: Int, rate3M: Int, rate6M: Int) -> Unit,
     onUpdateMemberMembership: (
-        memberId: Long,
+        memberUid: String,
         planType: String,
         customRateInr: Int?,
         startEpochDay: Long,
         expiryEpochDay: Long,
         hasMembershipAccess: Boolean
     ) -> Unit,
-    onRenewMemberByMonths: (memberId: Long, months: Int) -> Unit,
+    onRenewMemberByMonths: (memberUid: String, months: Int) -> Unit,
+    onRemoveMember: (memberUid: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ratesMap = uiState.membershipRates.associate { it.planType to it.priceInr }
@@ -122,6 +126,7 @@ fun OwnerPlansRatesScreen(
 
     var selectedPlanFilter by rememberSaveable { mutableStateOf("ALL") }
     var editingMember by remember { mutableStateOf<GymMemberUi?>(null) }
+    var removingMember by remember { mutableStateOf<GymMemberUi?>(null) }
 
     val filteredPlanMembers = uiState.allMembers.filter { member ->
         when (selectedPlanFilter) {
@@ -154,7 +159,7 @@ fun OwnerPlansRatesScreen(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Only the Gym Owner can assign plans, pick start/expiry dates, grant gym access, renew memberships, and set rates.",
+                        text = "Assign plans, pick start/expiry dates, grant or revoke access, renew memberships, and set global rates.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
@@ -194,7 +199,7 @@ fun OwnerPlansRatesScreen(
                                 )
                             }
                             Text(
-                                text = "Active Book: ₹$activePlanRevenue",
+                                text = "Active: ₹$activePlanRevenue",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = StatusEmerald
                             )
@@ -341,12 +346,49 @@ fun OwnerPlansRatesScreen(
                 }
             }
 
-            items(filteredPlanMembers, key = { it.id }) { member ->
-                MemberPlanOverviewCard(
-                    member = member,
-                    onManagePlanAndDates = { editingMember = member },
-                    onQuickRenew = { onRenewMemberByMonths(member.id, 1) }
-                )
+            if (filteredPlanMembers.isEmpty()) {
+                item(key = "plans_empty_state") {
+                    Surface(
+                        color = SlateCard,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, SlateBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Group,
+                                contentDescription = null,
+                                tint = TextMuted,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Text(
+                                text = "No members in this view",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Real users appear here automatically after signing in with Google.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(filteredPlanMembers, key = { it.uid }) { member ->
+                    MemberPlanOverviewCard(
+                        member = member,
+                        onManagePlanAndDates = { editingMember = member },
+                        onQuickRenew = { onRenewMemberByMonths(member.uid, 1) },
+                        onRequestRemove = { removingMember = member }
+                    )
+                }
             }
 
             item { Spacer(modifier = Modifier.height(8.dp)) }
@@ -360,7 +402,7 @@ fun OwnerPlansRatesScreen(
             onDismiss = { editingMember = null },
             onSave = { planType, customRate, startEpochDay, expiryEpochDay, hasAccess ->
                 onUpdateMemberMembership(
-                    target.id,
+                    target.uid,
                     planType,
                     customRate,
                     startEpochDay,
@@ -368,6 +410,57 @@ fun OwnerPlansRatesScreen(
                     hasAccess
                 )
                 editingMember = null
+            }
+        )
+    }
+
+    removingMember?.let { target ->
+        AlertDialog(
+            onDismissRequest = { removingMember = null },
+            containerColor = SlateCard,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.PersonRemove,
+                    contentDescription = null,
+                    tint = StatusCrimson
+                )
+            },
+            title = {
+                Text(
+                    text = "Remove ${target.name}?",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = "This permanently removes ${target.name} (${target.realMemberCode}) from the membership list along with their workout and diet records.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveMember(target.uid)
+                        removingMember = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StatusCrimson,
+                        contentColor = TextPrimary
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Remove Member", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { removingMember = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel", color = TextSecondary)
+                }
             }
         )
     }
@@ -407,7 +500,8 @@ private fun RateInputField(
 private fun MemberPlanOverviewCard(
     member: GymMemberUi,
     onManagePlanAndDates: () -> Unit,
-    onQuickRenew: () -> Unit
+    onQuickRenew: () -> Unit,
+    onRequestRemove: () -> Unit
 ) {
     val daysText = when {
         !member.hasAssignedPlan -> "0 days remaining • No plan assigned yet"
@@ -429,7 +523,7 @@ private fun MemberPlanOverviewCard(
         border = BorderStroke(1.dp, SlateBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("plan_overview_card_${member.id}")
+            .testTag("plan_overview_card_${member.uid}")
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -442,12 +536,19 @@ private fun MemberPlanOverviewCard(
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = member.name,
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${member.realMemberCode} • ${member.email}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ElectricCyan,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -464,7 +565,6 @@ private fun MemberPlanOverviewCard(
                 )
             }
 
-            // Days remaining & plan dates summary
             Surface(
                 color = SlateElevated,
                 shape = RoundedCornerShape(12.dp),
@@ -537,7 +637,8 @@ private fun MemberPlanOverviewCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
                     onClick = onManagePlanAndDates,
@@ -547,7 +648,7 @@ private fun MemberPlanOverviewCard(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .testTag("edit_member_plan_${member.id}")
+                        .testTag("edit_member_plan_${member.uid}")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.EditCalendar,
@@ -575,7 +676,7 @@ private fun MemberPlanOverviewCard(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .testTag("plans_renew_${member.id}")
+                        .testTag("plans_renew_${member.uid}")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Autorenew,
@@ -588,6 +689,23 @@ private fun MemberPlanOverviewCard(
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
+                }
+
+                Surface(
+                    color = StatusCrimsonBg,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, StatusCrimson.copy(alpha = 0.45f))
+                ) {
+                    IconButton(
+                        onClick = onRequestRemove,
+                        modifier = Modifier.testTag("plans_remove_${member.uid}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Remove ${member.name}",
+                            tint = StatusCrimson
+                        )
+                    }
                 }
             }
         }
@@ -609,28 +727,28 @@ private fun OwnerManageMembershipDialog(
     ) -> Unit
 ) {
     val todayDay = remember { currentLocalEpochDay() }
-    var selectedPlan by rememberSaveable(member.id) {
+    var selectedPlan by rememberSaveable(member.uid) {
         mutableStateOf(if (member.hasAssignedPlan) member.planType else "1M")
     }
-    var accessGranted by rememberSaveable(member.id) {
+    var accessGranted by rememberSaveable(member.uid) {
         mutableStateOf(if (member.hasAssignedPlan) member.hasMembershipAccess else true)
     }
-    var startDay by rememberSaveable(member.id) {
+    var startDay by rememberSaveable(member.uid) {
         mutableLongStateOf(if (member.hasAssignedPlan) member.startEpochDay else todayDay)
     }
-    var expiryDay by rememberSaveable(member.id) {
+    var expiryDay by rememberSaveable(member.uid) {
         mutableLongStateOf(
             if (member.hasAssignedPlan) member.expiryEpochDay else todayDay + 30L
         )
     }
-    var useStandardRate by rememberSaveable(member.id) { mutableStateOf(!member.hasCustomRate) }
-    var customRateText by rememberSaveable(member.id) {
+    var useStandardRate by rememberSaveable(member.uid) { mutableStateOf(!member.hasCustomRate) }
+    var customRateText by rememberSaveable(member.uid) {
         mutableStateOf(
             (if (member.effectiveRateInr > 0) member.effectiveRateInr else (globalRates["1M"] ?: 1200)).toString()
         )
     }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    var pickingDateTarget by remember { mutableStateOf<String?>(null) } // "START" or "EXPIRY"
+    var pickingDateTarget by remember { mutableStateOf<String?>(null) }
 
     val standardForSelected = globalRates[selectedPlan] ?: when (selectedPlan) {
         "6M" -> 5800
@@ -651,7 +769,7 @@ private fun OwnerManageMembershipDialog(
                     color = NeonLime
                 )
                 Text(
-                    text = member.name,
+                    text = "${member.name} (${member.realMemberCode})",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary
                 )

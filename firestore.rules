@@ -1,0 +1,311 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Verified owner check requiring email_verified == true to block email-spoof attacks
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'creatoradda1164@gmail.com';
+    }
+
+    function isOwnerOrAdmin(memberUid) {
+      return isSignedIn() && (request.auth.uid == memberUid || isAdmin());
+    }
+
+    function hasValidTimestamps(data, isCreate) {
+      return (isCreate
+                ? (data.createdAt is timestamp && data.createdAt <= request.time)
+                : (data.createdAt == existing().createdAt)) &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    // --- SCHEMA VALIDATION HELPERS ---
+    function isValidGymConfig(data) {
+      return data.keys().hasAll([
+               'gymName', 'gymBranch', 'qrPayload', 'maxCapacity',
+               'rate1M', 'rate3M', 'rate6M',
+               'activeOccupancy', 'todayCheckIns', 'activityEpochDay',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'gymName', 'gymBranch', 'qrPayload', 'maxCapacity',
+               'rate1M', 'rate3M', 'rate6M',
+               'activeOccupancy', 'todayCheckIns', 'activityEpochDay',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.gymName is string && data.gymName.size() >= 2 && data.gymName.size() <= 80 &&
+             data.gymBranch is string && data.gymBranch.size() >= 2 && data.gymBranch.size() <= 100 &&
+             data.qrPayload is string && data.qrPayload.size() >= 6 && data.qrPayload.size() <= 160 &&
+             data.maxCapacity is int && data.maxCapacity >= 1 && data.maxCapacity <= 1000 &&
+             data.rate1M is int && data.rate1M >= 100 && data.rate1M <= 100000 &&
+             data.rate3M is int && data.rate3M >= 100 && data.rate3M <= 100000 &&
+             data.rate6M is int && data.rate6M >= 100 && data.rate6M <= 100000 &&
+             data.activeOccupancy is int && data.activeOccupancy >= 0 && data.activeOccupancy <= data.maxCapacity &&
+             data.todayCheckIns is int && data.todayCheckIns >= 0 && data.todayCheckIns <= 10000 &&
+             data.activityEpochDay is int && data.activityEpochDay >= 0 && data.activityEpochDay <= 100000;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll([
+               'userId', 'email', 'name', 'phone', 'planType',
+               'startEpochDay', 'expiryEpochDay', 'hasMembershipAccess',
+               'checkedInFloor', 'lastCheckInMillis', 'lastCheckInEpochDay',
+               'checkInCountToday', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'email', 'name', 'phone', 'planType', 'customRateInr',
+               'startEpochDay', 'expiryEpochDay', 'hasMembershipAccess',
+               'checkedInFloor', 'lastCheckInMillis', 'lastCheckInEpochDay',
+               'checkInCountToday', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && isValidId(data.userId) &&
+             data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+             data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 &&
+             data.planType in ['NONE', '1M', '3M', '6M'] &&
+             (!('customRateInr' in data) || (data.customRateInr is int && data.customRateInr >= 100 && data.customRateInr <= 100000)) &&
+             data.startEpochDay is int && data.startEpochDay >= 0 && data.startEpochDay <= 100000 &&
+             data.expiryEpochDay is int && data.expiryEpochDay >= 0 && data.expiryEpochDay <= 100000 &&
+             data.hasMembershipAccess is bool &&
+             data.checkedInFloor is bool &&
+             data.lastCheckInMillis is int && data.lastCheckInMillis >= 0 &&
+             data.lastCheckInEpochDay is int && data.lastCheckInEpochDay >= 0 && data.lastCheckInEpochDay <= 100000 &&
+             data.checkInCountToday is int && data.checkInCountToday >= 0 && data.checkInCountToday <= 500;
+    }
+
+    function isValidWorkoutExercise(data, memberUid) {
+      return data.keys().hasAll([
+               'userId', 'dayIndex', 'dayTitle', 'exerciseName',
+               'sets', 'reps', 'completedSets', 'aiGenerated',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'dayIndex', 'dayTitle', 'exerciseName',
+               'sets', 'reps', 'completedSets', 'aiGenerated',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.userId == memberUid &&
+             data.dayIndex is int && data.dayIndex >= 1 && data.dayIndex <= 7 &&
+             data.dayTitle is string && data.dayTitle.size() >= 2 && data.dayTitle.size() <= 80 &&
+             data.exerciseName is string && data.exerciseName.size() >= 2 && data.exerciseName.size() <= 80 &&
+             data.sets is int && data.sets >= 1 && data.sets <= 10 &&
+             data.reps is string && data.reps.size() >= 1 && data.reps.size() <= 30 &&
+             data.completedSets is int && data.completedSets >= 0 && data.completedSets <= data.sets &&
+             data.aiGenerated is bool;
+    }
+
+    function isValidDietMeta(data, memberUid) {
+      return data.keys().hasAll([
+               'userId', 'planTitle', 'goal', 'dietPreference',
+               'budgetTier', 'totalCalories', 'totalProteinGrams',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'planTitle', 'goal', 'dietPreference',
+               'budgetTier', 'totalCalories', 'totalProteinGrams',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.userId == memberUid &&
+             data.planTitle is string && data.planTitle.size() >= 2 && data.planTitle.size() <= 100 &&
+             data.goal is string && data.goal.size() >= 2 && data.goal.size() <= 40 &&
+             data.dietPreference is string && data.dietPreference.size() >= 2 && data.dietPreference.size() <= 40 &&
+             data.budgetTier is string && data.budgetTier.size() >= 2 && data.budgetTier.size() <= 40 &&
+             data.totalCalories is int && data.totalCalories >= 0 && data.totalCalories <= 20000 &&
+             data.totalProteinGrams is int && data.totalProteinGrams >= 0 && data.totalProteinGrams <= 1000;
+    }
+
+    function isValidDietMeal(data, memberUid) {
+      return data.keys().hasAll([
+               'userId', 'mealOrder', 'mealSlot', 'foodItems',
+               'calories', 'proteinGrams', 'carbsGrams', 'fatsGrams',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'mealOrder', 'mealSlot', 'foodItems',
+               'calories', 'proteinGrams', 'carbsGrams', 'fatsGrams',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.userId == memberUid &&
+             data.mealOrder is int && data.mealOrder >= 1 && data.mealOrder <= 50 &&
+             data.mealSlot is string && data.mealSlot.size() >= 2 && data.mealSlot.size() <= 40 &&
+             data.foodItems is string && data.foodItems.size() >= 2 && data.foodItems.size() <= 400 &&
+             data.calories is int && data.calories >= 0 && data.calories <= 5000 &&
+             data.proteinGrams is int && data.proteinGrams >= 0 && data.proteinGrams <= 400 &&
+             data.carbsGrams is int && data.carbsGrams >= 0 && data.carbsGrams <= 800 &&
+             data.fatsGrams is int && data.fatsGrams >= 0 && data.fatsGrams <= 300;
+    }
+
+    function isActiveMemberForFloorUpdate() {
+      let memberPath = /databases/$(database)/documents/members/$(request.auth.uid);
+      return exists(memberPath) &&
+             get(memberPath).data.hasMembershipAccess == true &&
+             get(memberPath).data.planType != 'NONE';
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /gym_config/{configId} {
+      // Single-doc public gym status & rates (zero PII); disallow unfiltered list queries
+      allow get: if isSignedIn() && isValidId(configId) && configId == 'main';
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+                       isValidId(configId) &&
+                       configId == 'main' &&
+                       isValidGymConfig(incoming()) &&
+                       hasValidTimestamps(incoming(), true);
+
+      allow update: if isSignedIn() &&
+                       isValidId(configId) &&
+                       configId == 'main' &&
+                       isValidGymConfig(incoming()) &&
+                       hasValidTimestamps(incoming(), false) && (
+                         isAdmin() ||
+                         (
+                           isActiveMemberForFloorUpdate() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'activeOccupancy', 'todayCheckIns', 'activityEpochDay', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if false;
+    }
+
+    match /members/{memberUid} {
+      // Strict PII & membership privacy isolation: members only read their own doc; owner reads all
+      allow get: if isValidId(memberUid) && isOwnerOrAdmin(memberUid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+
+      // Members can register ONLY their own profile starting with NO_PLAN and no access; only Owner grants plans
+      allow create: if isSignedIn() &&
+                       isValidId(memberUid) &&
+                       request.auth.uid == memberUid &&
+                       incoming().userId == request.auth.uid &&
+                       (
+                         (request.auth.token.email is string && incoming().email == request.auth.token.email) ||
+                         isAdmin()
+                       ) &&
+                       incoming().planType == 'NONE' &&
+                       incoming().hasMembershipAccess == false &&
+                       !('customRateInr' in incoming()) &&
+                       incoming().checkedInFloor == false &&
+                       incoming().lastCheckInMillis == 0 &&
+                       incoming().lastCheckInEpochDay == 0 &&
+                       incoming().checkInCountToday == 0 &&
+                       isValidMember(incoming()) &&
+                       hasValidTimestamps(incoming(), true);
+
+      // Tiered updates: Owner manages plans/dates/rates/access; active members can toggle floor check-in/out or profile name/phone
+      allow update: if isSignedIn() &&
+                       isValidId(memberUid) &&
+                       isValidMember(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().email == existing().email &&
+                       hasValidTimestamps(incoming(), false) && (
+                         (
+                           isAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'planType', 'customRateInr', 'startEpochDay', 'expiryEpochDay',
+                             'hasMembershipAccess', 'checkedInFloor', 'lastCheckInMillis',
+                             'lastCheckInEpochDay', 'checkInCountToday', 'name', 'phone', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           request.auth.uid == memberUid &&
+                           existing().hasMembershipAccess == true &&
+                           existing().planType != 'NONE' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'checkedInFloor', 'lastCheckInMillis', 'lastCheckInEpochDay',
+                             'checkInCountToday', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           request.auth.uid == memberUid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'phone', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      // Only the Gym Owner can remove members from the membership list
+      allow delete: if isValidId(memberUid) && isAdmin();
+
+      match /exercises/{exerciseId} {
+        allow get: if isValidId(memberUid) && isValidId(exerciseId) && isOwnerOrAdmin(memberUid);
+        allow list: if isValidId(memberUid) && isOwnerOrAdmin(memberUid);
+        allow create: if isValidId(memberUid) && isValidId(exerciseId) && isOwnerOrAdmin(memberUid) &&
+                         isValidWorkoutExercise(incoming(), memberUid) &&
+                         hasValidTimestamps(incoming(), true);
+        allow update: if isValidId(memberUid) && isValidId(exerciseId) && isOwnerOrAdmin(memberUid) &&
+                         isValidWorkoutExercise(incoming(), memberUid) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestamps(incoming(), false) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'dayIndex', 'dayTitle', 'exerciseName', 'sets', 'reps',
+                           'completedSets', 'aiGenerated', 'updatedAt'
+                         ]);
+        allow delete: if isValidId(memberUid) && isValidId(exerciseId) && isOwnerOrAdmin(memberUid);
+      }
+
+      match /dietMeta/{metaId} {
+        allow get: if isValidId(memberUid) && isValidId(metaId) && metaId == 'current' && isOwnerOrAdmin(memberUid);
+        allow list: if isValidId(memberUid) && isOwnerOrAdmin(memberUid);
+        allow create: if isValidId(memberUid) && isValidId(metaId) && metaId == 'current' && isOwnerOrAdmin(memberUid) &&
+                         isValidDietMeta(incoming(), memberUid) &&
+                         hasValidTimestamps(incoming(), true);
+        allow update: if isValidId(memberUid) && isValidId(metaId) && metaId == 'current' && isOwnerOrAdmin(memberUid) &&
+                         isValidDietMeta(incoming(), memberUid) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestamps(incoming(), false) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'planTitle', 'goal', 'dietPreference', 'budgetTier',
+                           'totalCalories', 'totalProteinGrams', 'updatedAt'
+                         ]);
+        allow delete: if isValidId(memberUid) && isValidId(metaId) && metaId == 'current' && isOwnerOrAdmin(memberUid);
+      }
+
+      match /dietMeals/{mealId} {
+        allow get: if isValidId(memberUid) && isValidId(mealId) && isOwnerOrAdmin(memberUid);
+        allow list: if isValidId(memberUid) && isOwnerOrAdmin(memberUid);
+        allow create: if isValidId(memberUid) && isValidId(mealId) && isOwnerOrAdmin(memberUid) &&
+                         isValidDietMeal(incoming(), memberUid) &&
+                         hasValidTimestamps(incoming(), true);
+        allow update: if isValidId(memberUid) && isValidId(mealId) && isOwnerOrAdmin(memberUid) &&
+                         isValidDietMeal(incoming(), memberUid) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestamps(incoming(), false) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'mealOrder', 'mealSlot', 'foodItems', 'calories',
+                           'proteinGrams', 'carbsGrams', 'fatsGrams', 'updatedAt'
+                         ]);
+        allow delete: if isValidId(memberUid) && isValidId(mealId) && isOwnerOrAdmin(memberUid);
+      }
+    }
+  }
+}
